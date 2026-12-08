@@ -1,6 +1,13 @@
 package com.example.meterpicture
 
 import android.graphics.RectF
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import java.io.File
+import kotlin.math.floor
+import kotlin.math.ceil
 import android.util.Rational
 import androidx.camera.core.ViewPort
 import androidx.compose.foundation.Canvas
@@ -12,7 +19,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
-import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 
 internal const val METER_PREVIEW_ASPECT = 4f / 3f
@@ -39,10 +45,48 @@ internal fun Text.textInMeterRegion(
     }.joinToString("\n")
 }
 
-internal fun Text.textInMeterPhoto(image: InputImage): String {
-    val rotationSwapsAxes = image.rotationDegrees == 90 || image.rotationDegrees == 270
-    return if (rotationSwapsAxes) textInMeterRegion(image.height, image.width)
-    else textInMeterRegion(image.width, image.height)
+internal fun decodeOrientedMeterPhoto(file: File, maxDimension: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, bounds)
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxDimension) sample *= 2
+    val bitmap = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        ?: return null
+    val orientation = runCatching {
+        ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.setRotate(90f); matrix.postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.setRotate(-90f); matrix.postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+    }
+    if (matrix.isIdentity) return bitmap
+    val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    if (rotated !== bitmap) bitmap.recycle()
+    return rotated
+}
+
+internal fun cropToMeterGuide(photo: File): Bitmap {
+    val oriented = decodeOrientedMeterPhoto(photo, maxDimension = 2_560)
+        ?: throw java.io.IOException("촬영 사진을 읽지 못했습니다.")
+    val region = readingRegion(oriented.width.toFloat(), oriented.height.toFloat())
+    val left = floor(region.left).toInt().coerceIn(0, oriented.width - 1)
+    val top = floor(region.top).toInt().coerceIn(0, oriented.height - 1)
+    val right = ceil(region.right).toInt().coerceIn(left + 1, oriented.width)
+    val bottom = ceil(region.bottom).toInt().coerceIn(top + 1, oriented.height)
+    val crop = try {
+        Bitmap.createBitmap(oriented, left, top, right - left, bottom - top)
+    } catch (e: RuntimeException) {
+        oriented.recycle()
+        throw e
+    }
+    if (crop !== oriented) oriented.recycle()
+    return crop
 }
 
 @Composable

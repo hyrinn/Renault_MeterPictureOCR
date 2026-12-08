@@ -8,7 +8,6 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -36,17 +35,31 @@ internal fun MeterAdminScreen(
     filesDir: File,
     error: String?,
     onSave: (MeterSettings) -> Unit,
-    onAddMeter: (String, String) -> Unit,
+    onAddMeter: (String, String, String, String) -> Unit,
+    onUpdateMeter: (MeterProfile) -> Unit,
     onSelectMeter: (String) -> Unit,
     onRemoveMeter: (String) -> Unit,
     onDeletePhoto: (MeterPhotoRecord) -> Unit,
-    onSaveReadingAndRemovePhoto: (MeterPhotoRecord, String, String) -> Unit,
+    onSaveReading: (MeterPhotoRecord, String, String, (Boolean) -> Unit) -> Unit,
     onReview: (MeterPhotoRecord, String, ReviewStatus, String) -> Unit
 ) {
     var page by rememberSaveable { mutableIntStateOf(0) }
     var editingPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedPath by rememberSaveable { mutableStateOf<String?>(null) }
     val editing = records.firstOrNull { it.path == editingPath }
     val pages = rememberSaveableStateHolder()
+    if (savedPath != null) {
+        val dismissSaved = {
+            if (editingPath == savedPath) editingPath = null
+            savedPath = null
+        }
+        AlertDialog(
+            onDismissRequest = dismissSaved,
+            title = { Text("저장 완료") },
+            text = { Text("검침값을 DB에 저장했습니다.") },
+            confirmButton = { Button(onClick = dismissSaved) { Text("확인") } }
+        )
+    }
     val baseColors = MaterialTheme.colorScheme
     BackHandler(enabled = editingPath != null) { editingPath = null }
     MaterialTheme(colorScheme = baseColors.copy(
@@ -69,7 +82,7 @@ internal fun MeterAdminScreen(
                     }
                     1 -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                         AdminSection("미터기 관리", MeterIcon.RECORD) {
-                            MeterProfilesForm(profiles, onAddMeter, onSelectMeter, onRemoveMeter)
+                            MeterProfilesForm(profiles, onAddMeter, onUpdateMeter, onSelectMeter, onRemoveMeter)
                         }
                     }
                     else -> when {
@@ -78,9 +91,11 @@ internal fun MeterAdminScreen(
                                 editing, filesDir,
                                 onBack = { editingPath = null },
                                 onDelete = { onDeletePhoto(editing) },
-                                onSaveReadingAndRemove = { value, note ->
-                                    onSaveReadingAndRemovePhoto(editing, value, note)
-                                    editingPath = null
+                                onSaveReading = { value, note, complete ->
+                                    onSaveReading(editing, value, note) { success ->
+                                        complete(success)
+                                        if (success && editingPath == editing.path) savedPath = editing.path
+                                    }
                                 }
                             ) { value, status, note ->
                                 onReview(editing, value, status, note)
@@ -110,7 +125,8 @@ internal fun AdminSection(title: String, icon: MeterIcon, content: @Composable C
 @Composable
 private fun MeterProfilesForm(
     profiles: MeterProfiles,
-    onAdd: (String, String) -> Unit,
+    onAdd: (String, String, String, String) -> Unit,
+    onUpdate: (MeterProfile) -> Unit,
     onSelect: (String) -> Unit,
     onRemove: (String) -> Unit
 ) {
@@ -118,62 +134,72 @@ private fun MeterProfilesForm(
     val location = rememberTextFieldState("")
     var removeId by rememberSaveable { mutableStateOf<String?>(null) }
     val enteredName = normalizeKoreanText(name.text.toString()).trim()
-    val duplicate = profiles.entries.any { it.name.equals(enteredName, ignoreCase = true) }
-    var menuOpen by remember { mutableStateOf(false) }
     var adding by rememberSaveable { mutableStateOf(false) }
-    val selected = profiles.selected
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) {
-            OutlinedButton(
-                onClick = { menuOpen = true },
-                enabled = profiles.entries.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 10.dp)
-            ) { Text(selected?.name ?: "미터기 선택", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                profiles.entries.forEach { profile ->
-                    DropdownMenuItem(text = { Text(profile.name) }, onClick = {
-                        onSelect(profile.id)
-                        menuOpen = false
-                    })
+    var editId by rememberSaveable { mutableStateOf<String?>(null) }
+    var energy by rememberSaveable { mutableStateOf("") }
+    var unit by rememberSaveable { mutableStateOf("") }
+    val editing = profiles.entries.firstOrNull { it.id == editId }
+    OutlinedButton(onClick = { energy = ""; unit = ""; adding = true }) { Text("+ 미터기 추가") }
+    if (profiles.entries.isEmpty()) Text("등록된 미터기가 없습니다.")
+    profiles.entries.forEach { profile ->
+        key(profile.id) {
+            MeterCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = profile.id == profiles.selectedId, onClick = { onSelect(profile.id) })
+                        Column(Modifier.weight(1f)) {
+                            Text(profile.displayName, style = MaterialTheme.typography.titleMedium)
+                            Text(profile.location.ifBlank { "설치 위치 미설정" },
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (profile.id == profiles.selectedId) MeterPill("촬영 대상", live = true)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { energy = profile.energy; unit = profile.unit; editId = profile.id }) {
+                            Text("에너지·단위 변경")
+                        }
+                        TextButton(onClick = { removeId = profile.id }) {
+                            Text("제거", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
                 }
             }
         }
-        OutlinedButton(onClick = { adding = true }, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("+ 추가") }
-        if (selected != null) {
-            TextButton(onClick = { removeId = selected.id }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                Text("제거", color = MaterialTheme.colorScheme.error)
-            }
-        }
     }
-    if (selected != null) {
-        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-            Column(Modifier.fillMaxWidth().padding(10.dp)) {
-                Text("설치 위치", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(selected.location.ifBlank { "미설정" }, style = MaterialTheme.typography.titleSmall)
-            }
+    if (adding || editing != null) {
+        val targetName = if (adding) enteredName else editing?.name.orEmpty()
+        val duplicate = profiles.entries.any {
+            (adding || it.id != editing?.id) && it.name.equals(targetName, ignoreCase = true) &&
+                it.energy.equals(energy.trim(), ignoreCase = true) && it.unit == unit.trim()
         }
-    }
-    if (adding) {
         AlertDialog(
-            onDismissRequest = { adding = false },
-            title = { Text("미터기 추가") },
+            onDismissRequest = { adding = false; editId = null },
+            title = { Text(if (adding) "샵 미터기 추가" else "에너지·단위 변경") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AdminTextField(name, "미터기 이름 (필수)")
-                    AdminTextField(location, "설치 위치 (선택)")
-                    if (duplicate) Text("이미 등록된 미터기 이름입니다.", color = MaterialTheme.colorScheme.error)
+                    if (adding) {
+                        AdminTextField(name, "샵 이름 (필수)")
+                        AdminTextField(location, "설치 위치 (선택)")
+                    }
+                    MeterOptionField("에너지 종류", energy, defaultEnergies + profiles.entries.map { it.energy }) { energy = it }
+                    MeterOptionField("단위", unit, defaultUnits + profiles.entries.map { it.unit }) { unit = it }
+                    if (duplicate) Text("같은 샵에 동일한 에너지와 단위가 등록돼 있습니다.", color = MaterialTheme.colorScheme.error)
                 }
             },
             confirmButton = {
-                Button(enabled = enteredName.isNotBlank() && !duplicate, onClick = {
-                    onAdd(enteredName, normalizeKoreanText(location.text.toString()))
-                    name.clearText()
-                    location.clearText()
+                Button(enabled = targetName.isNotBlank() && energy.isNotBlank() && unit.isNotBlank() && !duplicate, onClick = {
+                    if (adding) {
+                        onAdd(enteredName, normalizeKoreanText(location.text.toString()), energy.trim(), unit.trim())
+                        name.clearText()
+                        location.clearText()
+                    } else if (editing != null) {
+                        onUpdate(editing.copy(energy = energy.trim(), unit = unit.trim()))
+                    }
                     adding = false
-                }) { Text("추가") }
+                    editId = null
+                }) { Text(if (adding) "추가" else "저장") }
             },
-            dismissButton = { TextButton(onClick = { adding = false }) { Text("취소") } }
+            dismissButton = { TextButton(onClick = { adding = false; editId = null }) { Text("취소") } }
         )
     }
     val removing = profiles.entries.firstOrNull { it.id == removeId }
@@ -187,6 +213,23 @@ private fun MeterProfilesForm(
             },
             dismissButton = { TextButton(onClick = { removeId = null }) { Text("취소") } }
         )
+    }
+}
+
+@Composable
+private fun MeterOptionField(label: String, value: String, options: List<String>, onChange: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedTextField(
+            value = value, onValueChange = onChange, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            label = { Text(label) }, placeholder = { Text("선택 또는 직접 입력") },
+            trailingIcon = { TextButton(onClick = { open = true }) { Text("선택 ▾") } }
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.filter { it.isNotBlank() }.distinct().forEach { option ->
+                DropdownMenuItem(text = { Text(option) }, onClick = { onChange(option); open = false })
+            }
+        }
     }
 }
 
@@ -284,41 +327,12 @@ private fun MeterSettingsForm(settings: MeterSettings, onSave: (MeterSettings) -
 }
 
 @Composable
-internal fun MeterGeneralSettingsScreen(settings: MeterSettings, onSave: (MeterSettings) -> Unit) {
-    var format by rememberSaveable { mutableStateOf(settings.format.name) }
-    var selectedFields by rememberSaveable { mutableStateOf(settings.fields.joinToString(",") { it.name }) }
-    val fields = selectedFields.split(",").filter { it.isNotBlank() }
-    var saved by rememberSaveable { mutableStateOf(false) }
+internal fun MeterGeneralSettingsScreen(onOpenReport: () -> Unit) {
     ScreenColumn {
         ScreenTitle("설정", MeterIcon.SETTINGS)
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            AdminSection("내보내기 기본 설정", MeterIcon.RECORD) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ExportFormat.entries.forEach { option ->
-                        FilterChip(selected = format == option.name, onClick = {
-                            format = option.name
-                            saved = false
-                        }, label = { Text(option.name) })
-                    }
-                }
-                ExportField.entries.forEach { field ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = field.name in fields, onCheckedChange = { checked ->
-                            selectedFields = (if (checked) fields + field.name else fields - field.name).joinToString(",")
-                            saved = false
-                        })
-                        Text(field.label)
-                    }
-                }
-                Button(enabled = fields.isNotEmpty(), onClick = {
-                    onSave(settings.copy(
-                        format = ExportFormat.valueOf(format),
-                        fields = ExportField.entries.filter { it.name in fields }.toSet()
-                    ))
-                    saved = true
-                }, modifier = Modifier.fillMaxWidth()) { Text("설정 저장") }
-                if (saved) Text("설정을 저장했습니다.", style = MaterialTheme.typography.bodySmall)
-            }
+        AdminSection("EMS 리포트 내보내기", MeterIcon.RECORD) {
+            Text("리포트에서 기간을 선택해 PDF 또는 CSV로 저장할 수 있습니다.")
+            Button(onClick = onOpenReport) { Text("리포트 열기") }
         }
     }
 }
@@ -351,21 +365,11 @@ private fun ScheduleClock(label: String, minuteOfDay: Int, modifier: Modifier, o
 
 @Composable
 private fun PhotoReviewList(records: List<MeterPhotoRecord>, filesDir: File, onSelect: (MeterPhotoRecord) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    var filter by rememberSaveable { mutableIntStateOf(0) }
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
-        listOf("전체", "검토 필요", "검침값만").forEachIndexed { index, label ->
-            FilterChip(selected = filter == index, onClick = { filter = index }, label = { Text(label) })
-        }
-    }
     val visible = records.filter { record ->
-        when (filter) {
-            1 -> !record.photoRemoved && record.status == ReviewStatus.NEEDS_REVIEW
-            2 -> record.photoRemoved
-            else -> !record.photoRemoved
-        }
+        !record.photoRemoved && (record.status == ReviewStatus.NEEDS_REVIEW || record.status == ReviewStatus.OK)
     }
-    if (visible.isEmpty()) Text("표시할 사진 기록이 없습니다.", color = colors.onSurfaceVariant)
+    if (visible.isEmpty()) Text("검토 대기 중인 사진이 없습니다.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
         items(visible, key = { it.path }) { record -> PhotoReviewRow(record, filesDir, onSelect = onSelect) }
     }
@@ -376,6 +380,7 @@ internal fun PhotoReviewRow(
     record: MeterPhotoRecord,
     filesDir: File,
     actionLabel: String = "검토 ›",
+    largePreview: Boolean = false,
     onSelect: (MeterPhotoRecord) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -390,17 +395,19 @@ internal fun PhotoReviewRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (!record.photoRemoved) {
-                MeterPhoto(File(filesDir, record.path), Modifier.width(84.dp).height(76.dp), "촬영 사진 미리보기", thumbnail = true)
+                MeterPhoto(File(filesDir, record.path), Modifier.width(if (largePreview) 112.dp else 84.dp).height(if (largePreview) 96.dp else 76.dp),
+                    "촬영 사진 미리보기", thumbnail = true)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 MeterPill(record.status.label, record.status == ReviewStatus.OK || record.status == ReviewStatus.CORRECTED)
                 Text(
                     record.value.ifBlank { "값 없음" },
-                    style = typography.titleMedium.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold),
+                    style = typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = colors.primary
                 )
                 Text(captureDateLabel(record.savedAt), style = typography.bodySmall, color = colors.onSurfaceVariant)
                 Text(record.name, style = typography.labelMedium)
+                if (record.photoRemoved && largePreview) Text("사진 삭제됨", style = typography.labelSmall)
             }
             Text(actionLabel, color = colors.primary, style = typography.labelLarge)
         }
@@ -418,13 +425,13 @@ private fun PhotoReviewForm(
     filesDir: File,
     onBack: () -> Unit,
     onDelete: () -> Unit,
-    onSaveReadingAndRemove: (String, String) -> Unit,
+    onSaveReading: (String, String, (Boolean) -> Unit) -> Unit,
     onReview: (String, ReviewStatus, String) -> Unit
 ) {
     var value by rememberSaveable { mutableStateOf(record.value) }
     val note = rememberTextFieldState(record.note)
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
-    var confirmKeepReading by rememberSaveable { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
     val validReading = Regex("[0-9]+(?:[.,][0-9]+)*").matches(value.trim())
     Column(
         Modifier.verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
@@ -453,40 +460,29 @@ private fun PhotoReviewForm(
         if (record.rawText.isNotBlank()) Text("OCR 원문 · ${record.rawText}")
         AdminField(value, { value = it }, "검침값")
         AdminTextField(note, "검토 메모")
-        Button(
-            enabled = validReading,
-            onClick = { onReview(value.trim(), ReviewStatus.CORRECTED, normalizeKoreanText(note.text.toString()).trim()) }
-        ) { Text("검침값 DB에 저장") }
         if (!record.photoRemoved) {
-            OutlinedButton(enabled = validReading, onClick = { confirmKeepReading = true }) {
-                Text("검침값 저장하고 사진 삭제")
-            }
+            Text("사진과 OCR 원문도 함께 보관합니다.", style = MaterialTheme.typography.bodySmall)
         }
-        TextButton(onClick = { confirmDelete = true }) {
+        Button(
+            enabled = validReading && !saving,
+            onClick = {
+                saving = true
+                onSaveReading(value.trim(), normalizeKoreanText(note.text.toString()).trim()) {
+                    saving = false
+                }
+            }
+        ) { Text(if (saving) "저장 중…" else "검침값 DB에 저장") }
+        TextButton(enabled = !saving, onClick = { confirmDelete = true }) {
             Text(if (record.photoRemoved) "검침 기록 삭제" else "사진과 기록 삭제", color = MaterialTheme.colorScheme.error)
         }
-        OutlinedButton(onClick = {
+        OutlinedButton(enabled = !saving, onClick = {
             onReview(record.value, ReviewStatus.EXCLUDED, normalizeKoreanText(note.text.toString()).trim().ifBlank { "관리자가 사용할 수 없는 사진으로 표시" })
         }) { Text("잘못 찍힌 사진으로 제외") }
         if (record.status != ReviewStatus.NEEDS_REVIEW) {
-            TextButton(onClick = { onReview(record.value, ReviewStatus.NEEDS_REVIEW, normalizeKoreanText(note.text.toString()).trim()) }) {
+            TextButton(enabled = !saving, onClick = { onReview(record.value, ReviewStatus.NEEDS_REVIEW, normalizeKoreanText(note.text.toString()).trim()) }) {
                 Text("다시 검토 대상으로 표시")
             }
         }
-    }
-    if (confirmKeepReading) {
-        AlertDialog(
-            onDismissRequest = { confirmKeepReading = false },
-            title = { Text("검침값만 보관할까요?") },
-            text = { Text("입력한 검침값과 메모는 DB에 저장되고 JPEG 파일은 삭제됩니다.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmKeepReading = false
-                    onSaveReadingAndRemove(value.trim(), normalizeKoreanText(note.text.toString()).trim())
-                }) { Text("저장하고 삭제") }
-            },
-            dismissButton = { TextButton(onClick = { confirmKeepReading = false }) { Text("취소") } }
-        )
     }
     if (confirmDelete) {
         AlertDialog(

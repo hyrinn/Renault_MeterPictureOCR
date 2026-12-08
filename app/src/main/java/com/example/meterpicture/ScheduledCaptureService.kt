@@ -14,7 +14,6 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -222,6 +221,8 @@ internal class ScheduledCaptureService : Service() {
             name = meter.name,
             location = meter.location,
             meterId = meter.id,
+            energy = meter.energy,
+            unit = meter.unit,
             type = "SCHEDULED",
             requestedAt = requestedAt.toOffsetDateTime().toString(),
             savedAt = savedAt.toOffsetDateTime().toString(),
@@ -301,7 +302,10 @@ internal class ScheduledCaptureService : Service() {
         var duplicate = false
         if (problem == null && slot != null && requestedAt != null) {
             try {
-                if (saveOfficialRecord(filesDir, record.name, record.value, slot, requestedAt, savedAt, photo)) {
+                val meterLabel = listOf(record.name, record.energy.orEmpty(), record.unit.orEmpty())
+                    .filter { it.isNotBlank() }.joinToString(" · ")
+                val meterId = record.meterId.takeIf { !record.energy.isNullOrBlank() }
+                if (saveOfficialRecord(filesDir, meterLabel, record.value, slot, requestedAt, savedAt, photo, meterId)) {
                     officialAt = slot
                 } else {
                     duplicate = true
@@ -345,16 +349,18 @@ internal class ScheduledCaptureService : Service() {
         }
 
     private suspend fun readPhoto(photo: File): String {
-        val image = withContext(Dispatchers.IO) { InputImage.fromFilePath(this@ScheduledCaptureService, Uri.fromFile(photo)) }
+        val crop = withContext(Dispatchers.IO) { cropToMeterGuide(photo) }
         return suspendCancellableCoroutine { continuation ->
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             try {
-                recognizer.process(image).addOnCompleteListener(executor) { task ->
+                recognizer.process(InputImage.fromBitmap(crop, 0)).addOnCompleteListener(executor) { task ->
+                    crop.recycle()
                     recognizer.close()
-                    if (task.isSuccessful) continuation.resume(task.result.textInMeterPhoto(image))
+                    if (task.isSuccessful) continuation.resume(task.result.text)
                     else continuation.resumeWithException(task.exception ?: IllegalStateException("OCR 분석 실패"))
                 }
             } catch (e: Exception) {
+                crop.recycle()
                 recognizer.close()
                 continuation.resumeWithException(e)
             }

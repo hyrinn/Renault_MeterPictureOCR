@@ -1,9 +1,5 @@
 package com.example.meterpicture
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.media.ExifInterface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,28 +24,59 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private val gmarketSans = FontFamily(
+    Font(R.font.gmarket_sans_medium, FontWeight.Normal),
+    Font(R.font.gmarket_sans_bold, FontWeight.Bold)
+)
+
+internal val meterTypography = Typography().let { defaults ->
+    Typography(
+        displayLarge = defaults.displayLarge.copy(fontFamily = gmarketSans),
+        displayMedium = defaults.displayMedium.copy(fontFamily = gmarketSans),
+        displaySmall = defaults.displaySmall.copy(fontFamily = gmarketSans),
+        headlineLarge = defaults.headlineLarge.copy(fontFamily = gmarketSans),
+        headlineMedium = defaults.headlineMedium.copy(fontFamily = gmarketSans),
+        headlineSmall = defaults.headlineSmall.copy(fontFamily = gmarketSans),
+        titleLarge = defaults.titleLarge.copy(fontFamily = gmarketSans),
+        titleMedium = defaults.titleMedium.copy(fontFamily = gmarketSans),
+        titleSmall = defaults.titleSmall.copy(fontFamily = gmarketSans),
+        bodyLarge = defaults.bodyLarge.copy(fontFamily = gmarketSans),
+        bodyMedium = defaults.bodyMedium.copy(fontFamily = gmarketSans),
+        bodySmall = defaults.bodySmall.copy(fontFamily = gmarketSans),
+        labelLarge = defaults.labelLarge.copy(fontFamily = gmarketSans),
+        labelMedium = defaults.labelMedium.copy(fontFamily = gmarketSans),
+        labelSmall = defaults.labelSmall.copy(fontFamily = gmarketSans)
+    )
+}
+
+internal val meterNavy = Color(0xFF14283F)
+
 internal val meterColors = lightColorScheme(
-    primary = Color(0xFF5A3BDE),
+    primary = Color(0xFF2162D4),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFEDE8FF),
-    onPrimaryContainer = Color(0xFF4026AC),
-    secondary = Color(0xFF655879),
-    secondaryContainer = Color(0xFFF0ECF7),
-    onSecondaryContainer = Color(0xFF42394F),
-    background = Color(0xFFF8F7FC),
-    onBackground = Color(0xFF201B2D),
+    primaryContainer = Color(0xFFE6EFFC),
+    onPrimaryContainer = Color(0xFF174693),
+    secondary = Color(0xFF4A6582),
+    secondaryContainer = Color(0xFFE9F0F7),
+    onSecondaryContainer = Color(0xFF304761),
+    background = Color(0xFFEFF4F8),
+    onBackground = Color(0xFF172C43),
     surface = Color.White,
-    onSurface = Color(0xFF201B2D),
-    surfaceVariant = Color(0xFFF2EFF8),
-    onSurfaceVariant = Color(0xFF625C70),
-    outline = Color(0xFF7D748F),
-    outlineVariant = Color(0xFFE7E2EF)
+    onSurface = Color(0xFF172C43),
+    surfaceVariant = Color(0xFFEAF1F7),
+    onSurfaceVariant = Color(0xFF516780),
+    outline = Color(0xFF7389A2),
+    outlineVariant = Color(0xFFDDE7F0)
 )
 
 internal val meterCardShape = RoundedCornerShape(20.dp)
@@ -214,31 +241,9 @@ internal fun MeterPhoto(file: File, modifier: Modifier, label: String, thumbnail
 @Composable
 private fun rememberMeterBitmap(file: File, maxDimension: Int): ImageBitmap? {
     val result by produceState<ImageBitmap?>(null, file, maxDimension) {
-        value = withContext(Dispatchers.IO) { decodeMeterPhoto(file, maxDimension) }
+        value = withContext(Dispatchers.IO) { decodeOrientedMeterPhoto(file, maxDimension)?.asImageBitmap() }
     }
     return result
 }
 
-private fun decodeMeterPhoto(file: File, maxDimension: Int): ImageBitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(file.path, bounds)
-    var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxDimension) sample *= 2
-    val bitmap = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
-        ?: return null
-    val orientation = runCatching {
-        ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-    val matrix = Matrix()
-    when (orientation) {
-        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
-        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
-        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
-        ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.setRotate(90f); matrix.postScale(-1f, 1f) }
-        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
-        ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.setRotate(-90f); matrix.postScale(-1f, 1f) }
-        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
-    }
-    return if (matrix.isIdentity) bitmap.asImageBitmap()
-    else Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true).asImageBitmap()
-}
+

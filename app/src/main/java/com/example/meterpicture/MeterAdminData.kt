@@ -16,12 +16,7 @@ import kotlinx.coroutines.Dispatchers
 
 internal val meterDatabaseDispatcher = Dispatchers.IO.limitedParallelism(1)
 
-internal enum class ExportFormat { CSV, JSON }
-
-internal enum class ExportField(val label: String) {
-    NAME("미터기 이름"), LOCATION("위치"), VALUE("검침값"), SAVED_AT("촬영 시각"),
-    SCHEDULED_AT("예약 시각"), TYPE("촬영 종류"), IMAGE("사진 경로"), OCR("OCR 원문")
-}
+internal enum class ExportFormat { CSV, PDF }
 
 internal data class CaptureWindow(val start: LocalTime, val end: LocalTime, val intervalMinutes: Int) {
     init {
@@ -47,8 +42,6 @@ internal data class MeterSettings(
     val times: List<LocalTime> = emptyList(),
     val from: LocalDate? = null,
     val through: LocalDate? = null,
-    val format: ExportFormat = ExportFormat.CSV,
-    val fields: Set<ExportField> = ExportField.entries.toSet(),
     val captureWindow: CaptureWindow? = null
 ) {
     private val scheduledTimes = captureWindow?.slots ?: times
@@ -77,24 +70,17 @@ internal data class MeterSettings(
             .putString("capture_window", captureWindow?.encode())
             .putString("capture_from", from?.toString())
             .putString("capture_through", through?.toString())
-            .putString("export_format", format.name)
-            .putStringSet("export_fields", fields.map { it.name }.toSet())
             .apply()
     }
 
     companion object {
         fun load(preferences: SharedPreferences): MeterSettings {
-            val fields = preferences.getStringSet("export_fields", null)
             return MeterSettings(
                 times = preferences.getString("capture_times", "").orEmpty()
                     .split(",").mapNotNull { runCatching { LocalTime.parse(it) }.getOrNull() }
                     .distinct().sorted(),
                 from = preferences.getString("capture_from", null)?.let(LocalDate::parse),
                 through = preferences.getString("capture_through", null)?.let(LocalDate::parse),
-                format = ExportFormat.entries.firstOrNull {
-                    it.name == preferences.getString("export_format", null)
-                } ?: ExportFormat.CSV,
-                fields = ExportField.entries.filter { fields == null || it.name in fields }.toSet(),
                 captureWindow = preferences.getString("capture_window", null)?.let(CaptureWindow::decode)
             )
         }
@@ -118,11 +104,13 @@ internal data class MeterPhotoRecord(
     val status: ReviewStatus = ReviewStatus.NEEDS_REVIEW,
     val note: String = "",
     val meterId: String? = null,
-    val photoRemoved: Boolean = false
+    val photoRemoved: Boolean = false,
+    val energy: String? = null,
+    val unit: String? = null
 )
 
 internal class MeterPhotoDatabase(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "meter_photos.db", null, 3) {
+    SQLiteOpenHelper(context.applicationContext, "meter_photos.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -139,7 +127,9 @@ internal class MeterPhotoDatabase(context: Context) :
                 status TEXT NOT NULL,
                 note TEXT NOT NULL,
                 meter_id TEXT,
-                photo_removed INTEGER NOT NULL DEFAULT 0
+                photo_removed INTEGER NOT NULL DEFAULT 0,
+                energy TEXT,
+                unit TEXT
             )
             """.trimIndent()
         )
@@ -148,6 +138,10 @@ internal class MeterPhotoDatabase(context: Context) :
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) db.execSQL("ALTER TABLE photos ADD COLUMN meter_id TEXT")
         if (oldVersion < 3) db.execSQL("ALTER TABLE photos ADD COLUMN photo_removed INTEGER NOT NULL DEFAULT 0")
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE photos ADD COLUMN energy TEXT")
+            db.execSQL("ALTER TABLE photos ADD COLUMN unit TEXT")
+        }
     }
 
     fun add(record: MeterPhotoRecord) {
@@ -167,6 +161,8 @@ internal class MeterPhotoDatabase(context: Context) :
         put("status", record.status.name)
         put("note", record.note)
         put("meter_id", record.meterId)
+        put("energy", record.energy)
+        put("unit", record.unit)
     }
 
     fun importExistingPhotos(filesDir: File, cutoff: Long) {
@@ -216,7 +212,7 @@ internal class MeterPhotoDatabase(context: Context) :
                     get("path"), get("name"), get("location"), get("type"),
                     get("requested_at"), get("saved_at"), get("scheduled_at"),
                     get("value"), get("raw_text"), ReviewStatus.valueOf(get("status")), get("note"), get("meter_id"),
-                    cursor.getInt(cursor.getColumnIndexOrThrow("photo_removed")) != 0
+                    cursor.getInt(cursor.getColumnIndexOrThrow("photo_removed")) != 0, get("energy"), get("unit")
                 ))
             }
         }
@@ -225,19 +221,6 @@ internal class MeterPhotoDatabase(context: Context) :
     fun deletePhoto(filesDir: File, path: String) {
         withPhotoRemoval(filesDir, path) { database ->
             database.delete("photos", "path = ?", arrayOf(path)) != 0
-        }
-    }
-
-    fun saveReadingAndRemovePhoto(filesDir: File, path: String, value: String, note: String) {
-        withPhotoRemoval(filesDir, path) { database ->
-            val updated = database.update("photos", ContentValues().apply {
-                put("value", value)
-                put("status", ReviewStatus.CORRECTED.name)
-                put("note", note)
-                put("photo_removed", 1)
-            }, "path = ?", arrayOf(path))
-            if (updated != 1) throw android.database.SQLException("Missing photo record")
-            true
         }
     }
 

@@ -15,7 +15,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.io.File
@@ -32,7 +31,7 @@ private val commaGroupedInteger = Regex("[0-9]{1,3}(,[0-9]{3})+")
 private val dateLabel = DateTimeFormatter.ofPattern("yyyy.MM.dd")
 private val timeLabel = DateTimeFormatter.ofPattern("HH:mm")
 
-private fun String?.captureDateTime(): ZonedDateTime? =
+internal fun String?.captureDateTime(): ZonedDateTime? =
     this?.let { runCatching { OffsetDateTime.parse(it).atZoneSameInstant(ZoneId.systemDefault()) }.getOrNull() }
 
 private fun MeterPhotoRecord.recordTime() = scheduledAt.captureDateTime() ?: savedAt.captureDateTime()
@@ -63,6 +62,8 @@ internal fun MeterRecordsScreen(records: List<MeterPhotoRecord>, filesDir: File,
                     Text(selected.value.ifBlank { "값 없음" }, style = MaterialTheme.typography.headlineLarge)
                     if (!selected.photoRemoved) {
                         MeterPhoto(File(filesDir, selected.path), Modifier.fillMaxWidth().height(240.dp), "촬영 사진")
+                    } else {
+                        Text("사진은 삭제됐으며 검침값은 보관 중입니다.")
                     }
                     if (selected.note.isNotBlank()) Text(selected.note)
                 }
@@ -85,7 +86,7 @@ internal fun MeterRecordsScreen(records: List<MeterPhotoRecord>, filesDir: File,
                         Text(date?.format(dateLabel) ?: "날짜 미상", style = MaterialTheme.typography.titleSmall)
                     }
                     items(dayRecords, key = { it.path }) { record ->
-                        PhotoReviewRow(record, filesDir, actionLabel = "상세 ›", onSelect = { opened = it.path })
+                        PhotoReviewRow(record, filesDir, actionLabel = "상세 ›", largePreview = true, onSelect = { opened = it.path })
                     }
                 }
             }
@@ -93,9 +94,11 @@ internal fun MeterRecordsScreen(records: List<MeterPhotoRecord>, filesDir: File,
     }
 }
 
-private data class ReportPoint(val at: ZonedDateTime, val value: Double, val displayValue: String, val corrected: Boolean)
+private data class ReportPoint(val at: ZonedDateTime, val value: Double, val displayValue: String, val corrected: Boolean, val type: String, val record: MeterPhotoRecord)
 
-internal fun reportReading(text: String): Double? {
+internal fun reportReading(text: String): Double? = reportDecimal(text)?.toDouble()?.takeIf { it.isFinite() }
+
+internal fun reportDecimal(text: String): java.math.BigDecimal? {
     val value = text.trim()
     if (!validReportNumber.matches(value)) return null
     val decimal = when {
@@ -105,133 +108,243 @@ internal fun reportReading(text: String): Double? {
         ',' in value && !commaGroupedInteger.matches(value) -> value.replace(',', '.')
         else -> value.replace(",", "")
     }
-    return decimal.toDoubleOrNull()?.takeIf { it.isFinite() }
+    return decimal.toBigDecimalOrNull()
+}
+
+private data class ShopMeter(val shop: String, val energy: String, val unit: String) {
+    val shopKey get() = shop.lowercase(Locale.ROOT)
+    val energyKey get() = energy.lowercase(Locale.ROOT)
 }
 
 @Composable
-internal fun MeterReportScreen(records: List<MeterPhotoRecord>, selectedMeter: MeterProfile?, error: String?) {
-    val byMeter = remember(records) {
-        val knownIds = records.filter { it.meterId != null }.groupBy { it.name }.mapValues { (_, entries) ->
-            entries.mapNotNull { it.meterId }.distinct().singleOrNull()
-        }
-        records.asSequence()
-            .filter { it.type == "SCHEDULED" && it.status in setOf(ReviewStatus.OK, ReviewStatus.CORRECTED) }
-            .mapNotNull { record ->
-                val reading = reportReading(record.value) ?: return@mapNotNull null
-                val at = record.recordTime() ?: return@mapNotNull null
-                val meterKey = (record.meterId ?: knownIds[record.name])?.let { "id:$it" } ?: "name:${record.name}"
-                Triple(meterKey, record.name, ReportPoint(at, reading, record.value, record.status == ReviewStatus.CORRECTED))
+internal fun MeterReportScreen(records: List<MeterPhotoRecord>, profiles: MeterProfiles, error: String?) {
+    val profileById = remember(profiles.entries) { profiles.entries.associateBy { it.id } }
+    val taggedRecords = remember(records, profileById) {
+        records.map { record ->
+            val profile = profileById[record.meterId] ?: profiles.entries.singleOrNull {
+                record.meterId == null && it.name.equals(record.name, ignoreCase = true)
             }
-            .groupBy { it.first }
-    }
-    var meterKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var dayText by rememberSaveable { mutableStateOf<String?>(null) }
-    var meterMenu by remember { mutableStateOf(false) }
-    var dateMenu by remember { mutableStateOf(false) }
-    val meter = meterKey?.takeIf { it in byMeter }
-        ?: selectedMeter?.let { selected ->
-            "id:${selected.id}".takeIf { it in byMeter } ?: "name:${selected.name}".takeIf { it in byMeter }
+            val meter = ShopMeter(
+                profile?.name ?: record.name,
+                record.energy ?: profile?.energy.orEmpty(),
+                record.unit ?: profile?.unit.orEmpty()
+            )
+            val meterId = record.meterId ?: profile?.id ?: "legacy:${record.name}"
+            Triple(meter, meterId, record)
         }
-        ?: byMeter.keys.firstOrNull()
-    val days = remember(byMeter, meter) {
-        byMeter[meter].orEmpty().map { it.third }.groupBy { it.at.toLocalDate() }.toSortedMap(reverseOrder())
     }
-    val parsedDay = dayText?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-    val day = parsedDay?.takeIf { it in days } ?: days.firstKeyOrNull()
-    val points = remember(days, day) {
-        days[day].orEmpty().sortedByDescending { it.corrected }
-            .distinctBy { it.at.toInstant() }
-            .sortedBy { it.at.toInstant() }
+    val catalog = remember(profiles.entries, taggedRecords) {
+        (profiles.entries.map { ShopMeter(it.name, it.energy, it.unit) } + taggedRecords.map { it.first })
+            .groupBy { it.shopKey }
     }
-    ScreenColumn {
-        ScreenTitle("리포트", MeterIcon.CHART)
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (meter == null) {
-            Text("그래프로 표시할 자동 촬영 검침값이 없습니다.")
+
+    var shopChoice by rememberSaveable { mutableStateOf<String?>(null) }
+    var energyChoice by rememberSaveable { mutableStateOf<String?>(null) }
+    var unitChoice by rememberSaveable { mutableStateOf<String?>(null) }
+    var chosenDate by rememberSaveable { mutableStateOf<String?>(null) }
+    var period by rememberSaveable { mutableStateOf(ReportPeriod.DAY) }
+    var filter by rememberSaveable { mutableIntStateOf(0) }
+    var dateOpen by rememberSaveable { mutableStateOf(false) }
+
+    val shop = shopChoice?.takeIf { it in catalog }
+        ?: profiles.selected?.name?.lowercase(Locale.ROOT)?.takeIf { it in catalog }
+        ?: catalog.keys.firstOrNull()
+    val shopMeters = catalog[shop].orEmpty()
+    val energies = shopMeters.associate { it.energyKey to it.energy }
+    val energy = energyChoice?.takeIf { it in energies }
+        ?: profiles.selected?.energy?.lowercase(Locale.ROOT)?.takeIf { it in energies }
+        ?: energies.keys.firstOrNull()
+    val units = shopMeters.filter { it.energyKey == energy }.map { it.unit }.distinct()
+    val unit = unitChoice?.takeIf { it in units }
+        ?: profiles.selected?.unit?.takeIf { it in units }
+        ?: units.firstOrNull()
+
+    val selectedRecords = remember(taggedRecords, shop, energy, unit) {
+        taggedRecords.filter { (meter, _, _) -> meter.shopKey == shop && meter.energyKey == energy && meter.unit == unit }
+    }
+    val photoDates = remember(selectedRecords) {
+        selectedRecords.mapNotNull { (_, _, record) ->
+            if (record.photoRemoved) null else record.recordTime()?.toLocalDate()
+        }.toSet()
+    }
+    val readings = remember(selectedRecords, filter) {
+        selectedRecords.mapNotNull { (_, meterId, record) ->
+            val includesType = when (filter) {
+                1 -> record.type == "SCHEDULED"
+                2 -> record.type == "MANUAL"
+                else -> record.type == "SCHEDULED" || record.type == "MANUAL"
+            }
+            if (!includesType || (record.status != ReviewStatus.OK && record.status != ReviewStatus.CORRECTED)) {
+                return@mapNotNull null
+            }
+            val value = reportReading(record.value) ?: return@mapNotNull null
+            val at = record.recordTime() ?: return@mapNotNull null
+            meterId to ReportPoint(at, value, record.value, record.status == ReviewStatus.CORRECTED, record.type, record)
+        }.let { values ->
+            val (scheduled, manual) = values.partition { it.second.type == "SCHEDULED" }
+            (scheduled.sortedByDescending { it.second.corrected }
+                .distinctBy { (id, point) -> id to point.at.toInstant() } + manual)
+                .map { it.second }.sortedBy { it.at.toInstant() }
+        }
+    }
+    val day = chosenDate?.let(LocalDate::parse) ?: readings.lastOrNull()?.at?.toLocalDate()
+        ?: photoDates.maxOrNull() ?: LocalDate.now()
+    val points = remember(readings, day, period) { readings.filter { period.includes(it.at.toLocalDate(), day) } }
+    val dataDates = remember(readings) { readings.map { it.at.toLocalDate() }.toSet() }
+    val total = remember(points, period) {
+        if (period == ReportPeriod.DAY || points.isEmpty()) null else points.mapNotNull { reportDecimal(it.displayValue) }
+            .fold(java.math.BigDecimal.ZERO, java.math.BigDecimal::add).stripTrailingZeros().toPlainString()
+    }
+    val export = if (points.isEmpty()) null else MeterReportExport(
+        period, day, shopMeters.firstOrNull()?.shop.orEmpty(), energies[energy].orEmpty(),
+        unit.orEmpty(), points.map { it.record }
+    )
+    val bars = remember(points, period) {
+        if (period == ReportPeriod.DAY) {
+            points.map { ReportBar(it.at.format(timeLabel), it.value, it.displayValue) }
         } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f)) {
-                    OutlinedButton(onClick = { meterMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text(byMeter[meter].orEmpty().first().second + " ▾", maxLines = 1)
-                    }
-                    DropdownMenu(expanded = meterMenu, onDismissRequest = { meterMenu = false }) {
-                        byMeter.forEach { (key, readings) ->
-                            DropdownMenuItem(text = { Text(readings.first().second) }, onClick = {
-                                meterKey = key
-                                dayText = null
-                                meterMenu = false
-                            })
-                        }
-                    }
-                }
-                Box {
-                    OutlinedButton(onClick = { dateMenu = true }) { Text(day?.format(dateLabel).orEmpty() + " ▾") }
-                    DropdownMenu(expanded = dateMenu, onDismissRequest = { dateMenu = false }) {
-                        days.keys.forEach { choice ->
-                            DropdownMenuItem(text = { Text(choice.format(dateLabel)) }, onClick = {
-                                dayText = choice.toString()
-                                dateMenu = false
-                            })
-                        }
-                    }
-                }
+            points.groupBy {
+                if (period == ReportPeriod.MONTH) "${it.at.dayOfMonth}일" else "${it.at.monthValue}월"
+            }.map { (label, readings) ->
+                val sum = readings.mapNotNull { reportDecimal(it.displayValue) }
+                    .fold(java.math.BigDecimal.ZERO, java.math.BigDecimal::add)
+                ReportBar(label, sum.toDouble(), sum.stripTrailingZeros().toPlainString())
             }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
+        }
+    }
+
+    ScreenColumn {
+        ScreenTitle("Energy Report", MeterIcon.CHART)
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ReportOption("샵", shop, catalog.mapValues { it.value.first().shop }, Modifier.weight(1f)) {
+                shopChoice = it
+                energyChoice = null
+                unitChoice = null
+            }
+            ReportOption("에너지", energy, energies.mapValues { it.value.ifBlank { "미설정" } }, Modifier.weight(1f)) {
+                energyChoice = it
+                unitChoice = null
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ReportOption("단위", unit, units.associateWith { it.ifBlank { "미설정" } }, Modifier.weight(1f)) {
+                unitChoice = it
+            }
+            OutlinedButton(onClick = { dateOpen = true }, modifier = Modifier.weight(1f)) {
+                Text(period.title(day) + " ▾", maxLines = 1)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ReportPeriod.entries.forEach { choice ->
+                FilterChip(selected = choice == period, onClick = { period = choice }, label = { Text(choice.label) })
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("전체", "자동", "수동").forEachIndexed { index, label ->
+                FilterChip(selected = filter == index, onClick = { filter = index }, label = { Text(label) })
+            }
+        }
+        ReportExportActions(export)
+        if (points.isEmpty()) {
+            Text(if (shop == null) "관리자에서 샵을 등록하세요." else "선택한 기간에 저장된 검침값이 없습니다.")
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
                 item {
-                    AdminSection("시간별 검침값", MeterIcon.CHART) {
-                        ReadingChart(points)
-                        Text("${points.size}건 · 최근 ${points.lastOrNull()?.displayValue.orEmpty()}", style = MaterialTheme.typography.bodySmall)
+                    Card(
+                        modifier = Modifier.fillMaxWidth(), shape = meterCardShape,
+                        colors = CardDefaults.cardColors(containerColor = meterNavy, contentColor = androidx.compose.ui.graphics.Color.White)
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(if (period == ReportPeriod.DAY) "최근 검침값" else "${period.label} 검침값 합계",
+                                style = MaterialTheme.typography.labelLarge)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(total ?: points.last().displayValue, Modifier.weight(1f),
+                                    style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                                Text(unit.orEmpty(), style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Text("${period.title(day)} · ${points.size}건", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
-                items(points) { point ->
-                    MeterCard(Modifier.fillMaxWidth()) {
-                        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(point.at.format(timeLabel))
-                            Text(point.displayValue, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                item {
+                    AdminSection(when (period) {
+                        ReportPeriod.DAY -> "시간별 검침값"
+                        ReportPeriod.MONTH -> "일별 검침값 합계"
+                        ReportPeriod.YEAR -> "월별 검침값 합계"
+                    }, MeterIcon.CHART) { ReadingChart(bars) }
+                }
+                if (period == ReportPeriod.DAY) {
+                    items(points) { point ->
+                        MeterCard(Modifier.fillMaxWidth()) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(point.at.format(timeLabel) + if (point.type == "SCHEDULED") " · 자동" else " · 수동")
+                                Text("${point.displayValue} ${unit.orEmpty()}".trim(), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                } else {
+                    items(bars) { bar ->
+                        MeterCard(Modifier.fillMaxWidth()) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(bar.label)
+                                Text("${bar.displayValue} ${unit.orEmpty()}".trim(), fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
             }
         }
     }
+    if (dateOpen) ReportPeriodPicker(period, day, photoDates, dataDates, onSelect = {
+        chosenDate = it.toString()
+        dateOpen = false
+    }, onClose = { dateOpen = false })
 }
 
 @Composable
-private fun ReadingChart(points: List<ReportPoint>) {
+private fun ReportOption(label: String, selected: String?, options: Map<String, String>, modifier: Modifier, onSelect: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        OutlinedButton(onClick = { open = true }, enabled = options.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+            Text(label + " · " + (options[selected] ?: "선택") + " ▾", maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { (key, name) ->
+                DropdownMenuItem(text = { Text(name) }, onClick = { onSelect(key); open = false })
+            }
+        }
+    }
+}
+
+private data class ReportBar(val label: String, val value: Double, val displayValue: String)
+
+@Composable
+private fun ReadingChart(points: List<ReportBar>) {
     if (points.isEmpty()) return
     val colors = MaterialTheme.colorScheme
-    val min = points.minOf { it.value }
-    val max = points.maxOf { it.value }
-    val firstTime = points.first().at.toEpochSecond()
-    val duration = points.last().at.toEpochSecond() - firstTime
-    Column(Modifier.semantics { contentDescription = "시간별 검침값 그래프. 검침 ${points.size}건" }) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("최소 ${String.format(Locale.ROOT, "%.2f", min)}", style = MaterialTheme.typography.labelMedium)
-            Text("최대 ${String.format(Locale.ROOT, "%.2f", max)}", style = MaterialTheme.typography.labelMedium)
-        }
-        Canvas(Modifier.fillMaxWidth().height(138.dp).padding(horizontal = 5.dp, vertical = 8.dp)) {
-            repeat(4) { index ->
-                val y = index * size.height / 3f
-                drawLine(colors.outlineVariant, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
-            }
-            var previous: Offset? = null
-            points.forEach { reading ->
-                val x = if (duration == 0L) size.width / 2 else size.width * (reading.at.toEpochSecond() - firstTime) / duration
-                val y = if (max == min) size.height / 2 else size.height * (1.0 - (reading.value - min) / (max - min)).toFloat()
-                val point = Offset(x, y)
-                previous?.let { drawLine(colors.primary, it, point, strokeWidth = 2.dp.toPx()) }
-                drawCircle(colors.primary, radius = 3.dp.toPx(), center = point)
-                previous = point
+    val ceiling = points.maxOf { it.value }.coerceAtLeast(1.0)
+    Column(Modifier.semantics { contentDescription = "기간별 검침값 막대 그래프" }) {
+        Canvas(Modifier.fillMaxWidth().height(116.dp).padding(vertical = 3.dp)) {
+            val slot = size.width / points.size
+            points.forEachIndexed { index, point ->
+                val height = (size.height * (point.value / ceiling).toFloat()).coerceAtLeast(1f)
+                val barWidth = slot * 0.76f
+                drawRoundRect(
+                    color = if (index == points.lastIndex) colors.primary else colors.primary.copy(alpha = 0.35f),
+                    topLeft = Offset(index * slot + (slot - barWidth) / 2, size.height - height),
+                    size = androidx.compose.ui.geometry.Size(barWidth, height),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx())
+                )
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(points.first().at.format(timeLabel), style = MaterialTheme.typography.labelMedium)
-            if (duration != 0L) Text(points.last().at.format(timeLabel), style = MaterialTheme.typography.labelMedium)
+            Text(points.first().label, style = MaterialTheme.typography.labelSmall)
+            if (points.size > 1) Text(points.last().label, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
-
-private fun <K, V> java.util.SortedMap<K, V>.firstKeyOrNull(): K? = if (isEmpty()) null else firstKey()
 
 @Composable
 internal fun ScreenColumn(content: @Composable ColumnScope.() -> Unit) {

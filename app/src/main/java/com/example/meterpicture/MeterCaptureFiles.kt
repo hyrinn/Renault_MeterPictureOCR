@@ -33,7 +33,8 @@ internal fun saveOfficialRecord(
     scheduledTime: ZonedDateTime,
     requestedAt: ZonedDateTime,
     savedAt: ZonedDateTime,
-    photo: File
+    photo: File,
+    meterId: String? = null
 ): Boolean {
 
     val folder = File(
@@ -55,7 +56,7 @@ internal fun saveOfficialRecord(
         .toString()
 
     // 같은 미터기의 같은 정기 검침 중복 방지
-    val recordKey = "$slot|$name"
+    val recordKey = "$slot|${meterId ?: name}"
 
     val escapedKey = csvEscape(recordKey)
 

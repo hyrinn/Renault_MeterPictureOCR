@@ -5,17 +5,31 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-internal data class MeterProfile(val id: String, val name: String, val location: String = "")
+internal val defaultEnergies = listOf("Elec", "Air", "Water", "Gaz")
+internal val defaultUnits = listOf("kWh", "MWh", "kMWh", "Nm³", "Nm3", "m³")
+
+internal data class MeterProfile(
+    val id: String,
+    val name: String,
+    val location: String = "",
+    val energy: String = "",
+    val unit: String = ""
+) {
+    val displayName: String get() = listOf(name, energy, unit).filter { it.isNotBlank() }.joinToString(" · ")
+}
 
 internal data class MeterProfiles(val entries: List<MeterProfile>, val selectedId: String?) {
     val selected: MeterProfile? get() = entries.firstOrNull { it.id == selectedId }
 
-    fun add(name: String, location: String): MeterProfiles {
+    fun add(name: String, location: String, energy: String, unit: String): MeterProfiles {
         val cleanName = name.trim()
-        if (cleanName.isEmpty() || entries.any { it.name.equals(cleanName, ignoreCase = true) }) return this
-        val profile = MeterProfile(UUID.randomUUID().toString(), cleanName, location.trim())
+        if (cleanName.isEmpty() || entries.any { it.name.equals(cleanName, ignoreCase = true) && it.energy.equals(energy.trim(), ignoreCase = true) && it.unit == unit.trim() }) return this
+        val profile = MeterProfile(UUID.randomUUID().toString(), cleanName, location.trim(), energy.trim(), unit.trim())
         return copy(entries = entries + profile, selectedId = selectedId ?: profile.id)
     }
+
+    fun update(profile: MeterProfile): MeterProfiles =
+        copy(entries = entries.map { if (it.id == profile.id) profile else it })
 
     fun remove(id: String): MeterProfiles {
         val remaining = entries.filterNot { it.id == id }
@@ -25,7 +39,8 @@ internal data class MeterProfiles(val entries: List<MeterProfile>, val selectedI
     fun save(preferences: SharedPreferences) {
         val items = JSONArray()
         entries.forEach { profile ->
-            items.put(JSONObject().put("id", profile.id).put("name", profile.name).put("location", profile.location))
+            items.put(JSONObject().put("id", profile.id).put("name", profile.name).put("location", profile.location)
+                .put("energy", profile.energy).put("unit", profile.unit))
         }
         preferences.edit().putString(KEY, items.toString()).putString("selected_meter_id", selectedId).apply()
     }
@@ -44,7 +59,8 @@ internal data class MeterProfiles(val entries: List<MeterProfile>, val selectedI
             val items = JSONArray(stored)
             val profiles = List(items.length()) { index ->
                 val item = items.getJSONObject(index)
-                MeterProfile(item.getString("id"), item.getString("name"), item.optString("location"))
+                MeterProfile(item.getString("id"), item.getString("name"), item.optString("location"),
+                    item.optString("energy"), item.optString("unit"))
             }
             return MeterProfiles(profiles, preferences.getString("selected_meter_id", null))
         }

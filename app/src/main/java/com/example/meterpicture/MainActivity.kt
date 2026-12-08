@@ -42,7 +42,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -202,7 +201,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            MaterialTheme(colorScheme = meterColors) {
+            MaterialTheme(colorScheme = meterColors, typography = meterTypography) {
                 var tab by rememberSaveable { mutableStateOf(MeterTab.HOME) }
                 val destinations = rememberSaveableStateHolder()
                 var records by remember { mutableStateOf(emptyList<MeterPhotoRecord>()) }
@@ -258,33 +257,24 @@ class MainActivity : ComponentActivity() {
                             when (tab) {
                                 MeterTab.HOME -> MeterDashboard()
                                 MeterTab.RECORDS -> MeterRecordsScreen(records, filesDir, adminError)
-                                MeterTab.REPORT -> MeterReportScreen(records, meterProfiles.selected, adminError)
-                                MeterTab.SETTINGS -> MeterGeneralSettingsScreen(meterSettings, ::saveMeterSettings)
+                                MeterTab.REPORT -> MeterReportScreen(records, meterProfiles, adminError)
+                                MeterTab.SETTINGS -> MeterGeneralSettingsScreen { tab = MeterTab.REPORT }
                                 MeterTab.ADMIN ->
                                     MeterAdminScreen(
                                         meterSettings, meterProfiles, records, filesDir, adminError,
                                         onSave = ::saveMeterSettings,
-                                        onAddMeter = { name, location ->
-                                            updateMeterProfiles(meterProfiles.add(name, location))
+                                        onAddMeter = { name, location, energy, unit ->
+                                            updateMeterProfiles(meterProfiles.add(name, location, energy, unit))
                                         },
+                                        onUpdateMeter = { updateMeterProfiles(meterProfiles.update(it)) },
                                         onSelectMeter = { id -> updateMeterProfiles(meterProfiles.copy(selectedId = id)) },
                                         onRemoveMeter = { id -> updateMeterProfiles(meterProfiles.remove(id)) },
-                                        onDeletePhoto = { removePhoto(it) },
-                                        onSaveReadingAndRemovePhoto = { record, value, note -> removePhoto(record, value, note) },
+                                        onDeletePhoto = ::removePhoto,
+                                        onSaveReading = { record, value, note, complete ->
+                                            savePhotoReview(record, value, ReviewStatus.CORRECTED, note, complete)
+                                        },
                                         onReview = { record, value, reviewStatus, note ->
-                                            lifecycleScope.launch {
-                                                try {
-                                                    withContext(meterDatabaseDispatcher) {
-                                                        MeterPhotoDatabase(this@MainActivity).use {
-                                                            it.review(record.path, value, reviewStatus, note)
-                                                        }
-                                                    }
-                                                    adminError = null
-                                                    photoRevision++
-                                                } catch (e: android.database.SQLException) {
-                                                    adminError = "사진 검토 내용을 저장하지 못했습니다."
-                                                }
-                                            }
+                                            savePhotoReview(record, value, reviewStatus, note)
                                         }
                                     )
                             }
@@ -384,7 +374,10 @@ class MainActivity : ComponentActivity() {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 MeterIconBubble(MeterIcon.SCAN, strong = true)
-                Text("MeterOCR", Modifier.weight(1f), style = typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Column(Modifier.weight(1f)) {
+                    Text("MeterOCR", style = typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("오늘의 미터를 확인하세요", style = typography.bodySmall, color = colors.onSurfaceVariant)
+                }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -408,7 +401,7 @@ class MainActivity : ComponentActivity() {
                             contentPadding = PaddingValues(horizontal = 4.dp)
                         ) {
                             Column {
-                                Text(meter?.name ?: "미터기 선택", style = typography.titleSmall)
+                                Text(meter?.displayName ?: "미터기 선택", style = typography.titleSmall)
                                 Text(
                                     if (meterProfiles.entries.isEmpty()) "하단 관리자 탭에서 추가" else "선택 변경 ▾",
                                     style = typography.labelSmall
@@ -421,7 +414,7 @@ class MainActivity : ComponentActivity() {
                         DropdownMenu(expanded = meterMenuOpen, onDismissRequest = { meterMenuOpen = false }) {
                             meterProfiles.entries.forEach { profile ->
                                 DropdownMenuItem(
-                                    text = { Text(profile.name) },
+                                    text = { Text(profile.displayName) },
                                     trailingIcon = { if (profile.id == meterProfiles.selectedId) Text("✓") },
                                     onClick = {
                                         updateMeterProfiles(meterProfiles.copy(selectedId = profile.id))
@@ -434,7 +427,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            MeterCard(Modifier.fillMaxWidth()) {
+            Card(Modifier.fillMaxWidth(), shape = meterCardShape,
+                colors = CardDefaults.cardColors(containerColor = meterNavy, contentColor = Color.White)) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -446,7 +440,7 @@ class MainActivity : ComponentActivity() {
                     }
                     Box(
                         Modifier.fillMaxWidth().aspectRatio(METER_PREVIEW_ASPECT).clip(meterCardShape)
-                            .background(Color(0xFF211C2B)),
+                            .background(meterNavy),
                         contentAlignment = Alignment.Center
                     ) {
                         if (previewView != null) {
@@ -455,7 +449,7 @@ class MainActivity : ComponentActivity() {
                                 MeterRegionGuide(liveValue != "--", Modifier.fillMaxSize())
                             }
                             if (!streaming) {
-                                Surface(shape = CircleShape, color = Color(0xE6342A43), contentColor = Color.White) {
+                                Surface(shape = CircleShape, color = Color(0xE614283F), contentColor = Color.White) {
                                     Text(cameraLabel, Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
                                 }
                             }
@@ -466,7 +460,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (streaming) {
-                        Text("미터기 숫자를 사각형 안에 맞춰주세요.", style = typography.bodySmall, color = colors.onSurfaceVariant)
+                        Text("미터기 숫자를 사각형 안에 맞춰주세요.", style = typography.bodySmall, color = Color(0xFFC3D1E5))
                     }
                     cameraError?.let { error ->
                         Text(error, color = colors.error, style = typography.bodySmall)
@@ -477,12 +471,25 @@ class MainActivity : ComponentActivity() {
                             getPreferences(MODE_PRIVATE).edit().putBoolean("use_front_camera", useFrontCamera).apply()
                         },
                         enabled = !busy,
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFAED1FF)),
                         modifier = Modifier.align(Alignment.End)
                     ) {
-                        MeterGlyph(MeterIcon.SWITCH, colors.primary)
+                        MeterGlyph(MeterIcon.SWITCH, LocalContentColor.current)
                         Spacer(Modifier.width(6.dp))
                         Text(if (useFrontCamera) "전면 사용 중 · 전환" else "후면 사용 중 · 전환")
                     }
+                    val canTakePhoto = meterProfiles.selected != null && cameraReady && !busy
+                    Button(
+                        onClick = { captureMeter(CaptureType.MANUAL) },
+                        enabled = canTakePhoto,
+                        modifier = Modifier.fillMaxWidth().height(56.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        MeterGlyph(MeterIcon.CAMERA, LocalContentColor.current)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (busy) "촬영 및 분석 중" else "지금 사진 촬영하기", style = typography.titleSmall)
+                    }
+                    Text("수동 촬영은 공식 검침 자료에서 제외됩니다.", style = typography.bodySmall, color = Color(0xFFC3D1E5))
                 }
             }
 
@@ -502,19 +509,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-
-            val canTakePhoto = meterProfiles.selected != null && cameraReady && !busy
-            Button(
-                onClick = { captureMeter(CaptureType.MANUAL) },
-                enabled = canTakePhoto,
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-                shape = CircleShape
-            ) {
-                MeterGlyph(MeterIcon.CAMERA, LocalContentColor.current)
-                Spacer(Modifier.width(8.dp))
-                Text(if (busy) "촬영 및 분석 중" else "지금 사진 촬영하기", style = typography.titleSmall)
-            }
-            Text("수동 촬영은 공식 검침 자료에서 제외됩니다.", style = typography.bodySmall, color = colors.onSurfaceVariant)
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 InfoCard(
@@ -653,7 +647,6 @@ class MainActivity : ComponentActivity() {
                 text = value,
                 color = colors.onPrimaryContainer,
                 style = MaterialTheme.typography.headlineLarge.copy(
-                    fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold
                 )
             )
@@ -906,6 +899,8 @@ class MainActivity : ComponentActivity() {
                             name = meter.name,
                             location = meter.location,
                             meterId = meter.id,
+                            energy = meter.energy,
+                            unit = meter.unit,
                             type = type.name,
                             requestedAt = requestedAt.toOffsetDateTime().toString(),
                             savedAt = savedAt.toOffsetDateTime().toString(),
@@ -928,27 +923,41 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun recognizePhoto(photo: File, record: MeterPhotoRecord) {
-        try {
-            val input = InputImage.fromFilePath(this, Uri.fromFile(photo))
-            photoRecognizer.process(input)
-                .addOnSuccessListener { result ->
-                    val recognizedText = result.textInMeterPhoto(input)
-                    val value = extractNumber(recognizedText)
-                    capturedValue = value
-                    val failure = value == "--"
-                    if (failure) failCount++
-                    status = if (failure) "OCR 실패: 인식 영역에서 숫자를 찾지 못했습니다." else "OCR 완료 / 공식 기록 제외"
-                    savePhotoRecord(record.copy(
-                        value = value.takeUnless { failure }.orEmpty(),
-                        rawText = recognizedText,
-                        status = if (failure) ReviewStatus.NEEDS_REVIEW else ReviewStatus.OK,
-                        note = if (failure) status else ""
-                    ))
-                    isCapturing = false
+        lifecycleScope.launch {
+            try {
+                val crop = withContext(kotlinx.coroutines.Dispatchers.IO) { cropToMeterGuide(photo) }
+                try {
+                    photoRecognizer.process(InputImage.fromBitmap(crop, 0))
+                        .addOnCompleteListener { task ->
+                            crop.recycle()
+                            if (isDestroyed) return@addOnCompleteListener
+                            if (!task.isSuccessful) {
+                                photoRecognitionFailed(record, "OCR 분석 실패: ${task.exception?.message.orEmpty()}")
+                                return@addOnCompleteListener
+                            }
+                            val recognizedText = task.result.text
+                            val value = extractNumber(recognizedText)
+                            capturedValue = value
+                            val failure = value == "--"
+                            if (failure) failCount++
+                            status = if (failure) "OCR 실패: 인식 영역에서 숫자를 찾지 못했습니다." else "OCR 완료 / 공식 기록 제외"
+                            savePhotoRecord(record.copy(
+                                value = value.takeUnless { failure }.orEmpty(),
+                                rawText = recognizedText,
+                                status = if (failure) ReviewStatus.NEEDS_REVIEW else ReviewStatus.OK,
+                                note = if (failure) status else ""
+                            ))
+                            isCapturing = false
+                        }
+                } catch (e: RuntimeException) {
+                    crop.recycle()
+                    throw e
                 }
-                .addOnFailureListener { photoRecognitionFailed(record, "OCR 분석 실패: ${it.message}") }
-        } catch (e: Exception) {
-            photoRecognitionFailed(record, "이미지 처리 오류: ${e.message}")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                photoRecognitionFailed(record, "이미지 처리 오류: ${e.message}")
+            }
         }
     }
 
@@ -1009,28 +1018,45 @@ class MainActivity : ComponentActivity() {
         startDefaultAutomaticCapture()
     }
 
-    private fun removePhoto(record: MeterPhotoRecord, valueToKeep: String? = null, note: String = "") {
+    private fun savePhotoReview(
+        record: MeterPhotoRecord,
+        value: String,
+        reviewStatus: ReviewStatus,
+        note: String,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
         lifecycleScope.launch {
             try {
                 withContext(meterDatabaseDispatcher) {
-                    MeterPhotoDatabase(this@MainActivity).use { database ->
-                        if (valueToKeep == null) {
-                            database.deletePhoto(filesDir, record.path)
-                        } else {
-                            database.saveReadingAndRemovePhoto(filesDir, record.path, valueToKeep, note)
-                        }
-                    }
+                    MeterPhotoDatabase(this@MainActivity).use { it.review(record.path, value, reviewStatus, note) }
+                }
+                if (lastPhoto == File(filesDir, record.path)) capturedValue = value.ifBlank { "--" }
+                adminError = null
+                photoRevision++
+                onComplete(true)
+            } catch (e: android.database.SQLException) {
+                adminError = "사진 검토 내용을 저장하지 못했습니다."
+                onComplete(false)
+            }
+        }
+    }
+
+    private fun removePhoto(record: MeterPhotoRecord) {
+        lifecycleScope.launch {
+            try {
+                withContext(meterDatabaseDispatcher) {
+                    MeterPhotoDatabase(this@MainActivity).use { it.deletePhoto(filesDir, record.path) }
                 }
                 if (lastPhoto == File(filesDir, record.path)) {
                     lastPhoto = null
-                    capturedValue = valueToKeep ?: "--"
-                    if (valueToKeep == null) {
-                        lastCapture = "--"
-                        lastCaptureType = "--"
-                    }
+                    capturedValue = "--"
+                    lastCapture = "--"
+                    lastCaptureType = "--"
                 }
                 adminError = null
                 photoRevision++
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: java.io.IOException) {
                 adminError = "사진 파일을 삭제하지 못했습니다."
             } catch (e: RuntimeException) {
