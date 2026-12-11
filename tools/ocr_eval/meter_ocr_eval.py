@@ -108,7 +108,8 @@ def score_rows(gt: pd.DataFrame, pred: pd.DataFrame, args) -> pd.DataFrame:
             "gt": g,
             "pred": p,
             "no_read": p == "",
-            "exact": g == p,
+            "exact": bool(p) and g == p,
+            "wrong_auto": bool(p) and g != p,
             "digits_total": len(g),
             "digits_ok": digit_ok,
             "edit_dist": dist,
@@ -143,6 +144,8 @@ def summarize(s: pd.DataFrame, args) -> dict:
         "자릿수 정확도 %": 100 * s["digits_ok"].sum() / max(1, s["digits_total"].sum()),
         "CER %": 100 * s["edit_dist"].sum() / max(1, s["digits_total"].sum()),
         "판독 실패(빈값) %": 100 * s["no_read"].mean(),
+        "오판독 자동 확정 건수": s["wrong_auto"].sum(),
+        "오판독 자동 확정(전체 대비) %": 100 * s["wrong_auto"].mean(),
         "평균 절대오차": s["abs_err"].mean(),
         f"큰 오차(>{args.large_err}) %": 100 * s["large_err"].mean(),
     }
@@ -160,13 +163,16 @@ def by_condition(s: pd.DataFrame) -> pd.DataFrame:
     g = t.groupby("cond").agg(
         이미지수=("exact", "size"),
         판독정확도=("exact", "mean"),
+        판독실패율=("no_read", "mean"),
+        오판독자동확정률=("wrong_auto", "mean"),
         digits_ok=("digits_ok", "sum"),
         digits_total=("digits_total", "sum"),
     )
-    g["판독정확도"] *= 100
+    for column in ("판독정확도", "판독실패율", "오판독자동확정률"):
+        g[column] *= 100
     g["자릿수정확도"] = 100 * g["digits_ok"] / g["digits_total"].clip(lower=1)
     g.index.name = "조건"
-    return g[["이미지수", "판독정확도", "자릿수정확도"]].round(2)
+    return g[["이미지수", "판독정확도", "자릿수정확도", "판독실패율", "오판독자동확정률"]].round(2)
 
 
 def by_confidence(s: pd.DataFrame) -> pd.DataFrame:

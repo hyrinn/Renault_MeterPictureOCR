@@ -31,7 +31,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
-import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
@@ -228,7 +227,7 @@ internal class ScheduledCaptureService : Service() {
             savedAt = savedAt.toOffsetDateTime().toString(),
             scheduledAt = slot.toOffsetDateTime().toString()
         )
-        val text = try {
+        val reading = try {
             withTimeout(20_000L) { readPhoto(photo) }
         } catch (e: TimeoutCancellationException) {
             return saveResult(record, photo, savedAt, error = "OCR 분석 시간 초과")
@@ -238,12 +237,11 @@ internal class ScheduledCaptureService : Service() {
             return saveResult(record, photo, savedAt, error = "OCR 분석 실패: ${e.localizedMessage.orEmpty()}")
         }
 
-        val value = extractNumber(text)
-        val recognized = record.copy(value = value.takeUnless { it == "--" }.orEmpty(), rawText = text)
-        val error = when {
-            value == "--" -> "인식 영역에서 숫자를 찾지 못했습니다."
-            Duration.between(slot, savedAt).toMillis() !in 0L..30_000L -> "예약 시간 초과: 공식 기록 제외"
-            else -> null
+        val recognized = record.copy(value = reading.value, rawText = reading.rawText)
+        val error = reading.reviewReason ?: if (Duration.between(slot, savedAt).toMillis() !in 0L..30_000L) {
+            "예약 시간 초과: 공식 기록 제외"
+        } else {
+            null
         }
         return saveResult(recognized, photo, savedAt, error, slot, requestedAt)
     }
@@ -348,22 +346,12 @@ internal class ScheduledCaptureService : Service() {
             )
         }
 
-    private suspend fun readPhoto(photo: File): String {
-        val crop = withContext(Dispatchers.IO) { cropToMeterGuide(photo) }
-        return suspendCancellableCoroutine { continuation ->
-            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            try {
-                recognizer.process(InputImage.fromBitmap(crop, 0)).addOnCompleteListener(executor) { task ->
-                    crop.recycle()
-                    recognizer.close()
-                    if (task.isSuccessful) continuation.resume(task.result.text)
-                    else continuation.resumeWithException(task.exception ?: IllegalStateException("OCR 분석 실패"))
-                }
-            } catch (e: Exception) {
-                crop.recycle()
-                recognizer.close()
-                continuation.resumeWithException(e)
-            }
+    private suspend fun readPhoto(photo: File): MeterPhotoReading {
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        try {
+            return readMeterPhoto(photo, recognizer)
+        } finally {
+            recognizer.close()
         }
     }
 

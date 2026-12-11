@@ -86,7 +86,7 @@ class MainActivity : ComponentActivity() {
     private var dashboardUseCases = emptyArray<UseCase>()
     private var scheduledState by mutableStateOf(ScheduledCaptureService.state.value)
 
-    // 실시간 OCR과 사진 OCR을 분리
+    // 실시간 미리보기와 저장 사진 판독에 별도 인식기를 사용합니다.
     private val liveRecognizer = TextRecognition.getClient(
         TextRecognizerOptions.DEFAULT_OPTIONS
     )
@@ -925,34 +925,18 @@ class MainActivity : ComponentActivity() {
     private fun recognizePhoto(photo: File, record: MeterPhotoRecord) {
         lifecycleScope.launch {
             try {
-                val crop = withContext(kotlinx.coroutines.Dispatchers.IO) { cropToMeterGuide(photo) }
-                try {
-                    photoRecognizer.process(InputImage.fromBitmap(crop, 0))
-                        .addOnCompleteListener { task ->
-                            crop.recycle()
-                            if (isDestroyed) return@addOnCompleteListener
-                            if (!task.isSuccessful) {
-                                photoRecognitionFailed(record, "OCR 분석 실패: ${task.exception?.message.orEmpty()}")
-                                return@addOnCompleteListener
-                            }
-                            val recognizedText = task.result.text
-                            val value = extractNumber(recognizedText)
-                            capturedValue = value
-                            val failure = value == "--"
-                            if (failure) failCount++
-                            status = if (failure) "OCR 실패: 인식 영역에서 숫자를 찾지 못했습니다." else "OCR 완료 / 공식 기록 제외"
-                            savePhotoRecord(record.copy(
-                                value = value.takeUnless { failure }.orEmpty(),
-                                rawText = recognizedText,
-                                status = if (failure) ReviewStatus.NEEDS_REVIEW else ReviewStatus.OK,
-                                note = if (failure) status else ""
-                            ))
-                            isCapturing = false
-                        }
-                } catch (e: RuntimeException) {
-                    crop.recycle()
-                    throw e
-                }
+                val reading = readMeterPhoto(photo, photoRecognizer)
+                val reviewReason = reading.reviewReason
+                capturedValue = reading.value.ifEmpty { "--" }
+                if (reviewReason != null) failCount++
+                status = reviewReason ?: "OCR 완료 / 공식 기록 제외"
+                savePhotoRecord(record.copy(
+                    value = reading.value,
+                    rawText = reading.rawText,
+                    status = if (reviewReason == null) ReviewStatus.OK else ReviewStatus.NEEDS_REVIEW,
+                    note = reviewReason.orEmpty()
+                ))
+                isCapturing = false
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {

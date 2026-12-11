@@ -6,12 +6,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
 import java.util.Locale
-import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -57,8 +56,9 @@ class MeterOcrEvaluationTest {
                         val wholePhoto = Tasks.await(recognizer.process(full), 30, TimeUnit.SECONDS)
                         before.write(csvRow(photo.name, extractNumber(wholePhoto.textInMeterRegion(width, height))))
 
-                        val croppedText = readCroppedPhoto(recognizer, photo)
-                        after.write(csvRow(photo.name, extractNumber(croppedText)))
+                        val reading = runBlocking { readMeterPhoto(photo, recognizer) }
+                        val confirmed = reading.value.takeIf { reading.reviewReason == null }.orEmpty()
+                        after.write(csvRow(photo.name, confirmed))
                     }
                 }
             }
@@ -72,17 +72,7 @@ class MeterOcrEvaluationTest {
         }
     }
 
-    private fun readCroppedPhoto(recognizer: TextRecognizer, photo: File): String {
-        val bitmap = cropToMeterGuide(photo)
-        val task = try {
-            recognizer.process(InputImage.fromBitmap(bitmap, 0))
-        } catch (e: RuntimeException) {
-            bitmap.recycle()
-            throw e
-        }
-        task.addOnCompleteListener(Executor { it.run() }) { bitmap.recycle() }
-        return Tasks.await(task, 30, TimeUnit.SECONDS).text
-    }
+
 
     private fun csvRow(image: String, prediction: String): String {
         fun escape(value: String) = "\"${value.replace("\"", "\"\"")}\""
