@@ -45,7 +45,6 @@ internal fun MeterAdminScreen(
     onSaveReading: (MeterPhotoRecord, String, String, (Boolean) -> Unit) -> Unit,
     onReview: (MeterPhotoRecord, String, ReviewStatus, String, (Boolean) -> Unit) -> Unit
 ) {
-    var accountOpen by rememberSaveable { mutableStateOf(false) }
     var page by rememberSaveable { mutableIntStateOf(0) }
     var editingPath by rememberSaveable { mutableStateOf<String?>(null) }
     var savedPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -66,22 +65,9 @@ internal fun MeterAdminScreen(
         primaryContainer = androidx.compose.ui.graphics.Color(0xFFE5EEFF),
         onPrimaryContainer = androidx.compose.ui.graphics.Color(0xFF193D8A)
     )) {
-        if (accountOpen) {
-            MeterAdminAccountScreen { accountOpen = false }
-            return@MaterialTheme
-        }
         notice?.let { MeterAdminNotice("완료", it) { notice = null } }
         ScreenColumn {
-            Row(
-                modifier = Modifier.clickable(role = Role.Button, onClickLabel = "관리자 계정 열기") {
-                    accountOpen = true
-                }.heightIn(min = 48.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ScreenTitle("관리자", MeterIcon.ADMIN)
-                Text("계정", color = MaterialTheme.colorScheme.primary)
-            }
+            ScreenTitle("관리자", MeterIcon.ADMIN)
             PrimaryTabRow(selectedTabIndex = page, containerColor = MaterialTheme.colorScheme.background) {
                 listOf("날짜·시간", "미터기", "사진 기록").forEachIndexed { index, title ->
                     Tab(selected = page == index, onClick = { page = index; editingPath = null }, text = { Text(title) })

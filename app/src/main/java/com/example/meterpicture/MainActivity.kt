@@ -998,6 +998,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+
+
     private fun enableScheduledCapture() {
         if (meterProfiles.selected == null) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !ScheduledCaptureService.canSchedule(this)) {
