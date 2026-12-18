@@ -68,7 +68,6 @@ private enum class MeterTab(val label: String, val icon: MeterIcon) {
     HOME("홈", MeterIcon.HOME),
     RECORDS("기록 조회", MeterIcon.RECORD),
     REPORT("리포트", MeterIcon.CHART),
-    SETTINGS("설정", MeterIcon.SETTINGS),
     ADMIN("관리자", MeterIcon.ADMIN)
 }
 
@@ -96,7 +95,11 @@ class MainActivity : ComponentActivity() {
     )
 
     private var hasPermission by mutableStateOf(false)
-    private var startAutomaticOnOpen = true
+    private var startAutomaticOnOpen: Boolean
+        get() = getPreferences(MODE_PRIVATE).getBoolean(ScheduledCaptureService.AUTO_CAPTURE_ENABLED, true)
+        set(value) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean(ScheduledCaptureService.AUTO_CAPTURE_ENABLED, value).apply()
+        }
     private var automaticStartAttempted = false
     private var testMode by mutableStateOf(false)
     private var cameraReady by mutableStateOf(false)
@@ -112,15 +115,10 @@ class MainActivity : ComponentActivity() {
     private var adminError by mutableStateOf<String?>(null)
 
     private var liveValue by mutableStateOf("--")
-    private var capturedValue by mutableStateOf("--")
     private var rawText by mutableStateOf("")
 
-    private var lastCapture by mutableStateOf("--")
     private var lastOfficialCapture by mutableStateOf("--")
-    private var lastCaptureType by mutableStateOf("--")
-    private var lastPhoto by mutableStateOf<File?>(null)
 
-    private var status by mutableStateOf("카메라 연결 대기 중")
 
     private var officialCount by mutableStateOf(0)
     private var manualCount by mutableStateOf(0)
@@ -144,7 +142,7 @@ class MainActivity : ComponentActivity() {
             if (ScheduledCaptureService.canSchedule(this)) {
                 requestNotificationAndStart()
             } else {
-                status = "알람 및 리마인더 권한을 허용한 뒤 자동 촬영을 켜세요."
+                showCaptureMessage("알람 및 리마인더 권한을 허용한 뒤 자동 촬영을 켜세요.")
             }
         }
 
@@ -163,7 +161,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        startAutomaticOnOpen = savedInstanceState?.getBoolean("startAutomaticOnOpen", true) ?: true
         testMode = savedInstanceState?.getBoolean("testMode") ?: false
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = true
@@ -215,7 +212,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 LaunchedEffect(tab, photoRevision) {
-                    if (tab == MeterTab.HOME || tab == MeterTab.SETTINGS) return@LaunchedEffect
+                    if (tab == MeterTab.HOME) return@LaunchedEffect
                     try {
                         records = withContext(meterDatabaseDispatcher) {
                             MeterPhotoDatabase(this@MainActivity).use { database ->
@@ -258,13 +255,12 @@ class MainActivity : ComponentActivity() {
                                 MeterTab.HOME -> MeterDashboard()
                                 MeterTab.RECORDS -> MeterRecordsScreen(records, filesDir, adminError)
                                 MeterTab.REPORT -> MeterReportScreen(records, meterProfiles, adminError)
-                                MeterTab.SETTINGS -> MeterGeneralSettingsScreen { tab = MeterTab.REPORT }
                                 MeterTab.ADMIN ->
                                     MeterAdminScreen(
                                         meterSettings, meterProfiles, records, filesDir, adminError,
                                         onSave = ::saveMeterSettings,
-                                        onAddMeter = { name, location, energy, unit ->
-                                            updateMeterProfiles(meterProfiles.add(name, location, energy, unit))
+                                        onAddMeter = { name, location, energy, unit, factor ->
+                                            updateMeterProfiles(meterProfiles.add(name, location, energy, unit, factor))
                                         },
                                         onUpdateMeter = { updateMeterProfiles(meterProfiles.update(it)) },
                                         onSelectMeter = { id -> updateMeterProfiles(meterProfiles.copy(selectedId = id)) },
@@ -273,8 +269,8 @@ class MainActivity : ComponentActivity() {
                                         onSaveReading = { record, value, note, complete ->
                                             savePhotoReview(record, value, ReviewStatus.CORRECTED, note, complete)
                                         },
-                                        onReview = { record, value, reviewStatus, note ->
-                                            savePhotoReview(record, value, reviewStatus, note)
+                                        onReview = { record, value, reviewStatus, note, complete ->
+                                            savePhotoReview(record, value, reviewStatus, note, complete)
                                         }
                                     )
                             }
@@ -503,7 +499,11 @@ class MainActivity : ComponentActivity() {
                         Text("실시간 인식값", Modifier.weight(1f), style = typography.titleMedium)
                         MeterPill(if (streaming && !busy) "분석 중" else "대기", streaming && !busy)
                     }
-                    ReadingValue(if (streaming) liveValue else "--", "실시간 인식값")
+                    ReadingValue(
+                    if (streaming) meterProfiles.selected?.convertReading(liveValue) ?: liveValue else "--",
+                    meterProfiles.selected?.unit?.takeIf { it.isNotBlank() }
+                        ?.let { "실시간 인식값 ($it)" } ?: "실시간 인식값"
+                )
                     if (rawText.isNotBlank() && streaming) {
                         Text("OCR 원문 · $rawText", style = typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 3)
                     }
@@ -569,7 +569,7 @@ class MainActivity : ComponentActivity() {
                                 testMode = enabled
                                 if (enabled) {
                                     resumeScheduledAfterTest = scheduledState.running
-                                    if (resumeScheduledAfterTest) stopScheduledCapture()
+                                    if (resumeScheduledAfterTest) stopScheduledCapture(keepEnabled = true)
                                     testAutoCapture = true
                                 } else {
                                     testAutoCapture = false
@@ -577,30 +577,6 @@ class MainActivity : ComponentActivity() {
                                     resumeScheduledAfterTest = false
                                 }
                             }
-                        )
-                    }
-                }
-            }
-
-            MeterCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        MeterIconBubble(MeterIcon.PHOTO)
-                        Text("최근 촬영 결과", Modifier.weight(1f), style = typography.titleMedium)
-                        if (lastPhoto != null) MeterPill(lastCaptureType)
-                    }
-                    ReadingValue(capturedValue, "촬영 인식값")
-                    val photo = lastPhoto
-                    if (photo != null) {
-                        Text(lastCapture, style = typography.bodySmall, color = colors.onSurfaceVariant)
-                        MeterPhoto(photo, Modifier.fillMaxWidth().height(240.dp), "최근 촬영 사진")
-                    } else {
-                        Text(
-                            if (capturedValue == "--") "아직 촬영한 사진이 없습니다." else "검침값만 보관 중입니다.",
-                            style = typography.bodySmall, color = colors.onSurfaceVariant
                         )
                     }
                 }
@@ -627,12 +603,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            MeterCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("시스템 상태", style = typography.labelLarge, color = colors.primary)
-                    Text(status, style = typography.bodyMedium)
-                }
-            }
         }
     }
 
@@ -676,7 +646,6 @@ class MainActivity : ComponentActivity() {
         liveValue = "--"
         rawText = ""
 
-        status = "카메라 연결 중..."
 
         val generation = ++cameraGeneration
 
@@ -714,7 +683,6 @@ class MainActivity : ComponentActivity() {
                     unbindDashboardCamera()
 
                     cameraError = "선택한 카메라를 찾을 수 없습니다."
-                    status = cameraError.orEmpty()
 
                     return@addListener
                 }
@@ -848,14 +816,12 @@ class MainActivity : ComponentActivity() {
                 dashboardPreview = previewView
                 cameraReady = true
 
-                status = "카메라 연결 및 실시간 OCR 시작"
 
             } catch (e: Exception) {
 
                 cameraReady = false
 
                 cameraError = "카메라 연결 실패: ${e.message}"
-                status = cameraError.orEmpty()
             }
 
         }, executor)
@@ -865,13 +831,12 @@ class MainActivity : ComponentActivity() {
     private fun captureMeter(type: CaptureType) {
         if (isCapturing || scheduledState.capturing) {
             failCount++
-            status = "이전 촬영 처리 중"
             return
         }
         val capture = imageCapture
         if (capture == null || !cameraReady || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             failCount++
-            status = "촬영 실패: 카메라 연결 또는 앱 상태 확인"
+            showCaptureMessage("촬영 실패: 카메라 연결 또는 앱 상태 확인")
             return
         }
 
@@ -880,7 +845,6 @@ class MainActivity : ComponentActivity() {
         val folder = if (type == CaptureType.MANUAL) "manual_images" else "test_images"
         val executor = ContextCompat.getMainExecutor(this)
         isCapturing = true
-        status = "사진 촬영 중..."
         try {
             val photo = meterPhotoFile(filesDir, folder, requestedAt)
             capture.takePicture(
@@ -888,11 +852,6 @@ class MainActivity : ComponentActivity() {
                 object : ImageCapture.OnImageSavedCallback {
                     override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                         val savedAt = ZonedDateTime.now()
-                        lastCapture = savedAt.format(dateTimeFormat)
-                        lastCaptureType = if (type == CaptureType.MANUAL) "수동 촬영" else "테스트 촬영"
-                        lastPhoto = photo
-                        capturedValue = "--"
-                        status = "사진 저장 완료 / OCR 분석 중"
                         if (type == CaptureType.MANUAL) manualCount++ else testCount++
                         recognizePhoto(photo, MeterPhotoRecord(
                             path = photo.relativeTo(filesDir).invariantSeparatorsPath,
@@ -905,33 +864,31 @@ class MainActivity : ComponentActivity() {
                             requestedAt = requestedAt.toOffsetDateTime().toString(),
                             savedAt = savedAt.toOffsetDateTime().toString(),
                             scheduledAt = null
-                        ))
+                        ), meter)
                     }
 
                     override fun onError(exception: ImageCaptureException) {
                         isCapturing = false
                         failCount++
-                        status = "촬영 실패: ${exception.message}"
+                        showCaptureMessage("촬영 실패: ${exception.message}")
                     }
                 }
             )
         } catch (e: Exception) {
             isCapturing = false
             failCount++
-            status = "촬영 요청 실패: ${e.message}"
+            showCaptureMessage("촬영 요청 실패: ${e.message}")
         }
     }
 
-    private fun recognizePhoto(photo: File, record: MeterPhotoRecord) {
+    private fun recognizePhoto(photo: File, record: MeterPhotoRecord, meter: MeterProfile) {
         lifecycleScope.launch {
             try {
                 val reading = readMeterPhoto(photo, photoRecognizer)
                 val reviewReason = reading.reviewReason
-                capturedValue = reading.value.ifEmpty { "--" }
                 if (reviewReason != null) failCount++
-                status = reviewReason ?: "OCR 완료 / 공식 기록 제외"
                 savePhotoRecord(record.copy(
-                    value = reading.value,
+                    value = meter.convertReading(reading.value),
                     rawText = reading.rawText,
                     status = if (reviewReason == null) ReviewStatus.OK else ReviewStatus.NEEDS_REVIEW,
                     note = reviewReason.orEmpty()
@@ -948,7 +905,7 @@ class MainActivity : ComponentActivity() {
     private fun photoRecognitionFailed(record: MeterPhotoRecord, message: String) {
         isCapturing = false
         failCount++
-        status = message
+        showCaptureMessage(message)
         savePhotoRecord(record.copy(note = message))
     }
 
@@ -961,7 +918,6 @@ class MainActivity : ComponentActivity() {
                 photoRevision++
             } catch (e: android.database.SQLException) {
                 adminError = "사진 기록을 데이터베이스에 저장하지 못했습니다."
-                status = adminError.orEmpty()
             }
         }
     }
@@ -980,7 +936,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putBoolean("startAutomaticOnOpen", startAutomaticOnOpen)
         outState.putBoolean("testMode", testMode)
         super.onSaveInstanceState(outState)
     }
@@ -1014,7 +969,6 @@ class MainActivity : ComponentActivity() {
                 withContext(meterDatabaseDispatcher) {
                     MeterPhotoDatabase(this@MainActivity).use { it.review(record.path, value, reviewStatus, note) }
                 }
-                if (lastPhoto == File(filesDir, record.path)) capturedValue = value.ifBlank { "--" }
                 adminError = null
                 photoRevision++
                 onComplete(true)
@@ -1025,20 +979,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun removePhoto(record: MeterPhotoRecord) {
+    private fun removePhoto(record: MeterPhotoRecord, onComplete: () -> Unit) {
         lifecycleScope.launch {
             try {
                 withContext(meterDatabaseDispatcher) {
                     MeterPhotoDatabase(this@MainActivity).use { it.deletePhoto(filesDir, record.path) }
                 }
-                if (lastPhoto == File(filesDir, record.path)) {
-                    lastPhoto = null
-                    capturedValue = "--"
-                    lastCapture = "--"
-                    lastCaptureType = "--"
-                }
                 adminError = null
                 photoRevision++
+                onComplete()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: java.io.IOException) {
@@ -1052,11 +1001,11 @@ class MainActivity : ComponentActivity() {
     private fun enableScheduledCapture() {
         if (meterProfiles.selected == null) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !ScheduledCaptureService.canSchedule(this)) {
-            status = "정해진 시각에 촬영하려면 알람 및 리마인더 권한을 허용하세요."
+            showCaptureMessage("정해진 시각에 촬영하려면 알람 및 리마인더 권한을 허용하세요.")
             try {
                 exactAlarmLauncher.launch(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
             } catch (e: android.content.ActivityNotFoundException) {
-                status = "설정에서 알람 및 리마인더 권한을 허용하세요."
+                showCaptureMessage("설정에서 알람 및 리마인더 권한을 허용하세요.")
             }
         } else {
             requestNotificationAndStart()
@@ -1083,14 +1032,15 @@ class MainActivity : ComponentActivity() {
                         this@MainActivity, Intent(this@MainActivity, ScheduledCaptureService::class.java)
                     )
                 } catch (e: RuntimeException) {
-                    status = "자동 검침을 시작하지 못했습니다: ${e.localizedMessage.orEmpty()}"
                 }
             }
         }
     }
 
-    private fun stopScheduledCapture() {
-        startService(Intent(this, ScheduledCaptureService::class.java).setAction(ScheduledCaptureService.ACTION_STOP))
+    private fun stopScheduledCapture(keepEnabled: Boolean = false) {
+        startService(Intent(this, ScheduledCaptureService::class.java)
+            .setAction(ScheduledCaptureService.ACTION_STOP)
+            .putExtra(ScheduledCaptureService.KEEP_AUTO_CAPTURE_ENABLED, keepEnabled))
     }
 
     private fun showScheduledResult(result: ScheduledCaptureResult) {
@@ -1099,14 +1049,12 @@ class MainActivity : ComponentActivity() {
             officialCount++
             lastOfficialCapture = it.format(dateTimeFormat)
         }
-        result.photo?.takeIf { it.isFile }?.let {
-            lastPhoto = it
-            lastCaptureType = "정기 촬영"
-            lastCapture = result.savedAt?.format(dateTimeFormat) ?: "--"
-            capturedValue = result.value
-            photoRevision++
-        }
-        status = result.message
+        if (result.photo?.isFile == true) photoRevision++
+        if (result.failed) showCaptureMessage(result.message)
+    }
+
+    private fun showCaptureMessage(message: String) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
     }
 
     private fun unbindDashboardCamera() {

@@ -34,10 +34,12 @@ private val timeLabel = DateTimeFormatter.ofPattern("HH:mm")
 internal fun String?.captureDateTime(): ZonedDateTime? =
     this?.let { runCatching { OffsetDateTime.parse(it).atZoneSameInstant(ZoneId.systemDefault()) }.getOrNull() }
 
-private fun MeterPhotoRecord.recordTime() = scheduledAt.captureDateTime() ?: savedAt.captureDateTime()
+private fun MeterPhotoRecord.recordTime() =
+    scheduledAt.takeUnless { type == SCHEDULED_RETRY_TYPE }.captureDateTime() ?: savedAt.captureDateTime()
 
 private fun MeterPhotoRecord.typeLabel(): String = when (type) {
     "SCHEDULED" -> "자동 촬영"
+    SCHEDULED_RETRY_TYPE -> "예외 재촬영"
     "MANUAL" -> "수동 촬영"
     "TEST" -> "테스트 촬영"
     else -> "촬영"
@@ -59,7 +61,12 @@ internal fun MeterRecordsScreen(records: List<MeterPhotoRecord>, filesDir: File,
                     Text(selected.name, style = MaterialTheme.typography.titleMedium)
                     Text(selected.typeLabel() + " · " + selected.status.label)
                     Text(selected.recordTime()?.format(DateTimeFormatter.ofPattern("yyyy.MM.dd HH:mm")) ?: selected.savedAt)
-                    Text(selected.value.ifBlank { "값 없음" }, style = MaterialTheme.typography.headlineLarge)
+                    if (selected.type == SCHEDULED_RETRY_TYPE) {
+                        selected.scheduledAt.captureDateTime()?.let { Text("원래 예약 · ${it.format(dateLabel)} ${it.format(timeLabel)}") }
+                    }
+                    val unit = canonicalMeterUnit(selected.unit.orEmpty())
+                    val reading = selected.value.takeIf { it.isNotBlank() }
+                    Text(reading?.let { "$it $unit".trim() } ?: "값 없음", style = MaterialTheme.typography.headlineLarge)
                     if (!selected.photoRemoved) {
                         MeterPhoto(File(filesDir, selected.path), Modifier.fillMaxWidth().height(240.dp), "촬영 사진")
                     } else {
@@ -70,12 +77,12 @@ internal fun MeterRecordsScreen(records: List<MeterPhotoRecord>, filesDir: File,
             }
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("전체", "자동", "수동", "테스트").forEachIndexed { index, label ->
+                listOf("전체", "자동", "수동", "테스트", "예외").forEachIndexed { index, label ->
                     FilterChip(selected = filter == index, onClick = { filter = index }, label = { Text(label) })
                 }
             }
             val visible = remember(records, filter) {
-                val types = listOf("", "SCHEDULED", "MANUAL", "TEST")
+                val types = listOf("", "SCHEDULED", "MANUAL", "TEST", SCHEDULED_RETRY_TYPE)
                 records.filter { filter == 0 || it.type == types[filter] }
                     .groupBy { it.recordTime()?.toLocalDate() }
             }
@@ -127,7 +134,7 @@ internal fun MeterReportScreen(records: List<MeterPhotoRecord>, profiles: MeterP
             val meter = ShopMeter(
                 profile?.name ?: record.name,
                 record.energy ?: profile?.energy.orEmpty(),
-                record.unit ?: profile?.unit.orEmpty()
+                canonicalMeterUnit(record.unit ?: profile?.unit.orEmpty())
             )
             val meterId = record.meterId ?: profile?.id ?: "legacy:${record.name}"
             Triple(meter, meterId, record)
@@ -169,20 +176,23 @@ internal fun MeterReportScreen(records: List<MeterPhotoRecord>, profiles: MeterP
     }
     val readings = remember(selectedRecords, filter) {
         selectedRecords.mapNotNull { (_, meterId, record) ->
+            val approvedRetry = record.type == SCHEDULED_RETRY_TYPE && record.status == ReviewStatus.CORRECTED
             val includesType = when (filter) {
-                1 -> record.type == "SCHEDULED"
+                1 -> record.type == "SCHEDULED" || approvedRetry
                 2 -> record.type == "MANUAL"
-                else -> record.type == "SCHEDULED" || record.type == "MANUAL"
+                else -> record.type == "SCHEDULED" || record.type == "MANUAL" || approvedRetry
             }
             if (!includesType || (record.status != ReviewStatus.OK && record.status != ReviewStatus.CORRECTED)) {
                 return@mapNotNull null
             }
             val value = reportReading(record.value) ?: return@mapNotNull null
-            val at = record.recordTime() ?: return@mapNotNull null
+            val at = (if (approvedRetry) record.scheduledAt.captureDateTime() else record.recordTime())
+                ?: return@mapNotNull null
             meterId to ReportPoint(at, value, record.value, record.status == ReviewStatus.CORRECTED, record.type, record)
         }.let { values ->
-            val (scheduled, manual) = values.partition { it.second.type == "SCHEDULED" }
-            (scheduled.sortedByDescending { it.second.corrected }
+            val (scheduled, manual) = values.partition { it.second.type != "MANUAL" }
+            (scheduled.sortedWith(compareBy<Pair<String, ReportPoint>> { it.second.type == SCHEDULED_RETRY_TYPE }
+                .thenByDescending { it.second.corrected })
                 .distinctBy { (id, point) -> id to point.at.toInstant() } + manual)
                 .map { it.second }.sortedBy { it.at.toInstant() }
         }
@@ -278,7 +288,11 @@ internal fun MeterReportScreen(records: List<MeterPhotoRecord>, profiles: MeterP
                     items(points) { point ->
                         MeterCard(Modifier.fillMaxWidth()) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(point.at.format(timeLabel) + if (point.type == "SCHEDULED") " · 자동" else " · 수동")
+                                Text(point.at.format(timeLabel) + when (point.type) {
+                            "SCHEDULED" -> " · 자동"
+                            SCHEDULED_RETRY_TYPE -> " · 예외 승인"
+                            else -> " · 수동"
+                        })
                                 Text("${point.displayValue} ${unit.orEmpty()}".trim(), fontWeight = FontWeight.Bold)
                             }
                         }
@@ -360,7 +374,7 @@ internal fun ScreenColumn(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 internal fun ScreenTitle(title: String, icon: MeterIcon) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        MeterIconBubble(icon, strong = true)
+        MeterHeaderIcon(icon)
         Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
     }
 }

@@ -30,7 +30,8 @@
         <service
             android:name=".ScheduledCaptureService"
             android:exported="false"
-            android:foregroundServiceType="camera" />
+            android:foregroundServiceType="camera"
+            android:stopWithTask="false" />
 
         <activity
             android:name="com.example.meterpicture.MainActivity"

@@ -165,6 +165,48 @@ internal fun MeterGlyph(glyph: MeterIcon, tint: Color, modifier: Modifier = Modi
 }
 
 @Composable
+internal fun MeterHeaderIcon(icon: MeterIcon) {
+    val navy = Color(0xFF1D3683)
+    val mint = Color(0xFF2AD0BD)
+    Box(Modifier.size(48.dp).background(navy, CircleShape), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(30.dp)) {
+            scale(size.width / 24f, size.height / 24f, pivot = Offset.Zero) {
+                fun fill(color: Color, x: Float, y: Float, width: Float, height: Float, radius: Float) {
+                    drawRoundRect(color, Offset(x, y), Size(width, height), CornerRadius(radius))
+                }
+                fun line(color: Color, x1: Float, y1: Float, x2: Float, y2: Float, width: Float) {
+                    drawLine(color, Offset(x1, y1), Offset(x2, y2), width, StrokeCap.Round)
+                }
+                when (icon) {
+                    MeterIcon.RECORD -> {
+                        fill(Color.White, 3f, 3f, 13f, 16f, 1.6f)
+                        line(navy, 6f, 8f, 12.5f, 8f, 1.3f)
+                        line(navy, 6f, 11.6f, 12.5f, 11.6f, 1.3f)
+                        line(navy, 6f, 15.2f, 10.5f, 15.2f, 1.3f)
+                        line(mint, 18f, 17.5f, 21.5f, 21f, 2.1f)
+                        drawCircle(mint, 5.4f, Offset(15.5f, 15.4f))
+                        drawCircle(navy, 3.5f, Offset(15.5f, 15.4f))
+                    }
+                    MeterIcon.CHART -> {
+                        fill(Color.White, 3.5f, 12f, 4f, 7f, 1f)
+                        fill(Color.White, 10f, 7f, 4f, 12f, 1f)
+                        fill(mint, 16.5f, 2f, 4f, 17f, 1f)
+                        line(Color.White, 2f, 20.5f, 22f, 20.5f, 1.2f)
+                    }
+                    MeterIcon.ADMIN -> {
+                        drawCircle(Color.White, 4.3f, Offset(12f, 7f))
+                        fill(Color.White, 4f, 13f, 16f, 9f, 4.5f)
+                        drawCircle(mint, 2.9f, Offset(17.7f, 16.6f))
+                        drawCircle(Color.White, 1.1f, Offset(17.7f, 16.6f))
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun MeterIconBubble(glyph: MeterIcon, strong: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     Box(

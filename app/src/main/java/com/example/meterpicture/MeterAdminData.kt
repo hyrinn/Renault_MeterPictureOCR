@@ -87,6 +87,8 @@ internal data class MeterSettings(
     }
 }
 
+internal const val SCHEDULED_RETRY_TYPE = "SCHEDULED_RETRY"
+
 internal enum class ReviewStatus(val label: String) {
     OK("인식 완료"), NEEDS_REVIEW("검토 필요"), CORRECTED("수정 완료"), EXCLUDED("제외")
 }

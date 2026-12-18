@@ -46,6 +46,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -60,7 +61,8 @@ internal data class ScheduledCaptureResult(
     val value: String = "--",
     val savedAt: ZonedDateTime? = null,
     val officialAt: ZonedDateTime? = null,
-    val failed: Boolean = false
+    val failed: Boolean = false,
+    val retryNeeded: Boolean = false
 )
 
 internal data class ScheduledCaptureState(
@@ -109,10 +111,17 @@ internal class ScheduledCaptureService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            if (!intent.getBooleanExtra(KEEP_AUTO_CAPTURE_ENABLED, false)) {
+                preferences.edit().putBoolean(AUTO_CAPTURE_ENABLED, false).apply()
+            }
             requestStop()
             return START_NOT_STICKY
         }
-        if (registered && !stopping) return START_NOT_STICKY
+        if (registered && !stopping) return START_STICKY
+        if (!preferences.getBoolean(AUTO_CAPTURE_ENABLED, true)) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (MeterProfiles.load(preferences).selected == null) {
             failAndStop("자동 검침할 미터기를 선택하세요.")
             return START_NOT_STICKY
@@ -150,8 +159,9 @@ internal class ScheduledCaptureService : Service() {
             refreshSchedule()
         } catch (e: RuntimeException) {
             failAndStop("자동 검침을 시작하지 못했습니다: ${e.localizedMessage.orEmpty()}")
+            return START_NOT_STICKY
         }
-        return START_NOT_STICKY
+        return if (stopping) START_NOT_STICKY else START_STICKY
     }
 
     private fun refreshSchedule(stopIfEmpty: Boolean = true) {
@@ -179,25 +189,24 @@ internal class ScheduledCaptureService : Service() {
 
         refreshSchedule(stopIfEmpty = false)
         if (stopping) return
-        if (captureJob?.isActive == true || Duration.between(slot, now).toMillis() >= REQUEST_LIMIT_MS) {
-            publish(ScheduledCaptureResult("정기 검침 누락: 예약 시간 초과 또는 이전 촬영 진행 중", failed = true))
+        if (captureJob?.isActive == true) {
+            publish(ScheduledCaptureResult("정기 검침 누락: 이전 촬영 진행 중", failed = true))
             if (nextSlot == null) requestStop()
             return
         }
 
         val wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:scheduled-meter-capture")
-        wakeLock.acquire(65_000L)
+        wakeLock.acquire(125_000L)
         captureJob = scope.launch {
             mutableState.update { it.copy(capturing = true) }
             try {
-                publish(capture(slot, meter))
-            } catch (e: TimeoutCancellationException) {
-                publish(ScheduledCaptureResult("정기 촬영 시간 초과", failed = true))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                publish(ScheduledCaptureResult("정기 촬영 실패: ${e.localizedMessage.orEmpty()}", failed = true))
+                val first = capture(slot, meter)
+                publish(first)
+                if (first.retryNeeded && !stopping) {
+                    delay(3_000L)
+                    if (!stopping) publish(capture(slot, meter, retry = true))
+                }
             } finally {
                 if (wakeLock.isHeld) wakeLock.release()
                 mutableState.update { it.copy(capturing = false) }
@@ -206,12 +215,20 @@ internal class ScheduledCaptureService : Service() {
         }
     }
 
-    private suspend fun capture(slot: ZonedDateTime, meter: MeterProfile): ScheduledCaptureResult {
-        val previewCapture = previewCamera?.invoke()
-        val captured = if (previewCapture != null) {
-            capturePhoto(previewCapture, slot)
-        } else {
-            captureInBackground(slot)
+    private suspend fun capture(slot: ZonedDateTime, meter: MeterProfile, retry: Boolean = false): ScheduledCaptureResult {
+        val captureLabel = if (retry) "예외 재촬영" else "정기 촬영"
+        val officialSlot = slot.takeUnless { retry }
+        val captured = try {
+            val previewCapture = previewCamera?.invoke()
+            if (previewCapture != null) capturePhoto(previewCapture, officialSlot)
+            else captureInBackground(officialSlot)
+        } catch (_: TimeoutCancellationException) {
+            return ScheduledCaptureResult("$captureLabel 시간 초과", failed = true, retryNeeded = !retry)
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            return ScheduledCaptureResult("$captureLabel 실패: ${failure.localizedMessage.orEmpty()}",
+                failed = true, retryNeeded = !retry)
         }
         val (photo, requestedAt, savedAt) = captured
 
@@ -222,7 +239,7 @@ internal class ScheduledCaptureService : Service() {
             meterId = meter.id,
             energy = meter.energy,
             unit = meter.unit,
-            type = "SCHEDULED",
+            type = if (retry) SCHEDULED_RETRY_TYPE else "SCHEDULED",
             requestedAt = requestedAt.toOffsetDateTime().toString(),
             savedAt = savedAt.toOffsetDateTime().toString(),
             scheduledAt = slot.toOffsetDateTime().toString()
@@ -230,25 +247,25 @@ internal class ScheduledCaptureService : Service() {
         val reading = try {
             withTimeout(20_000L) { readPhoto(photo) }
         } catch (e: TimeoutCancellationException) {
-            return saveResult(record, photo, savedAt, error = "OCR 분석 시간 초과")
+            return saveResult(record, photo, savedAt, error = "OCR 분석 시간 초과", retryNeeded = !retry)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return saveResult(record, photo, savedAt, error = "OCR 분석 실패: ${e.localizedMessage.orEmpty()}")
+            return saveResult(record, photo, savedAt, error = "OCR 분석 실패: ${e.localizedMessage.orEmpty()}", retryNeeded = !retry)
         }
 
-        val recognized = record.copy(value = reading.value, rawText = reading.rawText)
-        val error = reading.reviewReason ?: if (Duration.between(slot, savedAt).toMillis() !in 0L..30_000L) {
+        val recognized = record.copy(value = meter.convertReading(reading.value), rawText = reading.rawText)
+        val error = reading.reviewReason ?: if (!retry && Duration.between(slot, savedAt).toMillis() !in 0L..30_000L) {
             "예약 시간 초과: 공식 기록 제외"
         } else {
             null
         }
-        return saveResult(recognized, photo, savedAt, error, slot, requestedAt)
+        return saveResult(recognized, photo, savedAt, error, officialSlot, requestedAt, retryNeeded = !retry && error != null)
     }
 
     private data class CapturedPhoto(val photo: File, val requestedAt: ZonedDateTime, val savedAt: ZonedDateTime)
 
-    private suspend fun captureInBackground(slot: ZonedDateTime): CapturedPhoto {
+    private suspend fun captureInBackground(slot: ZonedDateTime?): CapturedPhoto {
         val provider = withTimeout(5_000L) { cameraProvider() }
         val selector = if (preferences.getBoolean("use_front_camera", false)) {
             CameraSelector.DEFAULT_FRONT_CAMERA
@@ -277,12 +294,13 @@ internal class ScheduledCaptureService : Service() {
         }
     }
 
-    private suspend fun capturePhoto(capture: ImageCapture, slot: ZonedDateTime): CapturedPhoto {
+    private suspend fun capturePhoto(capture: ImageCapture, slot: ZonedDateTime?): CapturedPhoto {
         val requestedAt = ZonedDateTime.now()
-        check(Duration.between(slot, requestedAt).toMillis() in 0L until REQUEST_LIMIT_MS) {
+        check(slot == null || Duration.between(slot, requestedAt).toMillis() in 0L until REQUEST_LIMIT_MS) {
             "예약 시간 안에 카메라가 준비되지 않았습니다."
         }
-        val photo = withContext(Dispatchers.IO) { meterPhotoFile(filesDir, "scheduled_images", requestedAt) }
+        val directory = if (slot == null) "scheduled_retry_images" else "scheduled_images"
+        val photo = withContext(Dispatchers.IO) { meterPhotoFile(filesDir, directory, requestedAt) }
         withTimeout(30_000L) { takePhoto(capture, photo) }
         return CapturedPhoto(photo, requestedAt, ZonedDateTime.now())
     }
@@ -293,7 +311,8 @@ internal class ScheduledCaptureService : Service() {
         savedAt: ZonedDateTime,
         error: String?,
         slot: ZonedDateTime? = null,
-        requestedAt: ZonedDateTime? = null
+        requestedAt: ZonedDateTime? = null,
+        retryNeeded: Boolean = false
     ): ScheduledCaptureResult = withContext(meterDatabaseDispatcher) {
         var problem = error
         var officialAt: ZonedDateTime? = null
@@ -312,21 +331,27 @@ internal class ScheduledCaptureService : Service() {
                 problem = "공식 기록 저장 실패: ${e.localizedMessage.orEmpty()}"
             }
         }
-        val reviewStatus = if (problem == null) ReviewStatus.OK else ReviewStatus.NEEDS_REVIEW
+        val retry = record.type == SCHEDULED_RETRY_TYPE
+        val reviewStatus = if (problem == null && !retry) ReviewStatus.OK else ReviewStatus.NEEDS_REVIEW
         try {
             MeterPhotoDatabase(this@ScheduledCaptureService).use {
-                it.add(record.copy(status = reviewStatus, note = problem.orEmpty()))
+                it.add(record.copy(status = reviewStatus, note = problem ?: if (retry) "예외 재촬영 · 관리자 확인 대기" else ""))
             }
         } catch (e: android.database.SQLException) {
             problem = "사진 기록을 데이터베이스에 저장하지 못했습니다."
         }
         ScheduledCaptureResult(
-            message = problem ?: if (duplicate) "이미 등록된 정기 검침입니다." else "정기 검침 데이터 저장 완료",
+            message = problem ?: when {
+                retry -> "예외 재촬영을 저장했습니다. 관리자에서 확인하세요."
+                duplicate -> "이미 등록된 정기 검침입니다."
+                else -> "정기 검침 데이터 저장 완료"
+            },
             photo = photo,
             value = record.value.ifBlank { "--" },
             savedAt = savedAt,
             officialAt = officialAt,
-            failed = problem != null
+            failed = problem != null,
+            retryNeeded = retryNeeded
         )
     }
 
@@ -410,6 +435,8 @@ internal class ScheduledCaptureService : Service() {
     }
 
     companion object {
+        const val AUTO_CAPTURE_ENABLED = "auto_capture_enabled"
+        const val KEEP_AUTO_CAPTURE_ENABLED = "keep_auto_capture_enabled"
         const val ACTION_STOP = "com.example.meterpicture.STOP_SCHEDULED_CAPTURE"
         private const val ACTION_CAPTURE = "com.example.meterpicture.SCHEDULED_CAPTURE"
         private const val CHANNEL = "scheduled_meter_capture"

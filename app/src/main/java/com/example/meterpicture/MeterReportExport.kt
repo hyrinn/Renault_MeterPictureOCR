@@ -81,7 +81,7 @@ private fun MeterReportExport.tag(): String {
         "a" -> "IR"
         "kv" -> "VRS"
         "kw" -> "P"
-        "nm3/h" -> "INS"
+        "nm3/h", "nm³/h" -> "INS"
         "nm3", "nm³" -> "INT"
         else -> token(unit).ifBlank { "READING" }
     }
@@ -191,7 +191,7 @@ private fun writeMeterPdf(output: OutputStream, report: MeterReportExport, font:
     val declaredUnits = when {
         report.period != ReportPeriod.DAY -> listOf(unit)
         energy == "ELEC" -> listOf("A", "KV", "Kw", "PF", "kWh")
-        energy == "AIR" || energy == "GAZ" || energy == "LNG" -> listOf("Nm3/h", "Nm3")
+        energy == "AIR" || energy == "GAZ" || energy == "LNG" -> listOf("Nm³/h", "Nm³")
         else -> listOf(unit)
     }
     fun unitKey(value: String) = value.replace('³', '3').lowercase(java.util.Locale.ROOT)
