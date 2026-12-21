@@ -28,11 +28,14 @@ import androidx.camera.view.transform.CoordinateTransform
 import androidx.camera.view.transform.ImageProxyTransformFactory
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.input.pointer.pointerInput
 
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -82,6 +85,8 @@ class MainActivity : ComponentActivity() {
     private var imageCapture: ImageCapture? = null
     private var dashboardPreview: PreviewView? = null
     private var cameraProvider: ProcessCameraProvider? = null
+    private var dashboardCameraControl: androidx.camera.core.CameraControl? = null
+    private var dashboardCameraInfo: androidx.camera.core.CameraInfo? = null
     private var dashboardUseCases = emptyArray<UseCase>()
     private var scheduledState by mutableStateOf(ScheduledCaptureService.state.value)
 
@@ -365,8 +370,8 @@ class MainActivity : ComponentActivity() {
 
         Column(
             Modifier.fillMaxSize().background(colors.background).systemBarsPadding().imePadding()
-                .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 MeterHeaderIcon(MeterIcon.RECORD)
@@ -378,7 +383,7 @@ class MainActivity : ComponentActivity() {
 
             MeterCard(Modifier.fillMaxWidth()) {
                 Row(
-                    Modifier.fillMaxWidth().padding(12.dp),
+                    Modifier.fillMaxWidth().padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -420,7 +425,7 @@ class MainActivity : ComponentActivity() {
 
             Card(Modifier.fillMaxWidth(), shape = meterCardShape,
                 colors = CardDefaults.cardColors(containerColor = meterNavy, contentColor = Color.White)) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -430,8 +435,21 @@ class MainActivity : ComponentActivity() {
                         MeterPill(cameraLabel, streaming && !busy)
                     }
                     Box(
-                        Modifier.fillMaxWidth().aspectRatio(METER_PREVIEW_ASPECT).clip(meterCardShape)
-                            .background(meterNavy),
+                        Modifier.fillMaxWidth().height(170.dp).clip(meterCardShape)
+                            .background(meterNavy)
+                            .pointerInput(Unit) {
+                                detectTransformGestures { _, _, zoom, _ ->
+                                    val info = dashboardCameraInfo
+                                    val control = dashboardCameraControl
+                                    if (info != null && control != null) {
+                                        val state = info.zoomState.value
+                                        if (state != null) {
+                                            val newZoom = (state.zoomRatio * zoom).coerceIn(state.minZoomRatio, state.maxZoomRatio)
+                                            control.setZoomRatio(newZoom)
+                                        }
+                                    }
+                                }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         if (previewView != null) {
@@ -444,41 +462,66 @@ class MainActivity : ComponentActivity() {
                                     Text(cameraLabel, Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
                                 }
                             }
+                            if (streaming) {
+                                Row(
+                                    modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    listOf(1f, 2f, 3f).forEach { targetZoom ->
+                                        val info = dashboardCameraInfo
+                                        val maxZ = info?.zoomState?.value?.maxZoomRatio ?: 1f
+                                        if (targetZoom <= maxZ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = Color(0x99000000),
+                                                contentColor = Color.White,
+                                                modifier = Modifier.clickable {
+                                                    dashboardCameraControl?.setZoomRatio(targetZoom)
+                                                }
+                                            ) {
+                                                Text(
+                                                    "${targetZoom.toInt()}x",
+                                                    style = typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         } else {
                             Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
                                 Text("카메라 권한 허용")
                             }
                         }
                     }
-                    if (streaming) {
-                        Text("미터기 숫자를 사각형 안에 맞춰주세요.", style = typography.bodySmall, color = Color(0xFFC3D1E5))
-                    }
                     cameraError?.let { error ->
                         Text(error, color = colors.error, style = typography.bodySmall)
                     }
-                    TextButton(
-                        onClick = {
-                            useFrontCamera = !useFrontCamera
-                            getPreferences(MODE_PRIVATE).edit().putBoolean("use_front_camera", useFrontCamera).apply()
-                        },
-                        enabled = !busy,
-                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFAED1FF)),
-                        modifier = Modifier.align(Alignment.End)
-                    ) {
-                        MeterGlyph(MeterIcon.SWITCH, LocalContentColor.current)
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (useFrontCamera) "전면 사용 중 · 전환" else "후면 사용 중 · 전환")
-                    }
-                    val canTakePhoto = meterProfiles.selected != null && cameraReady && !busy
-                    Button(
-                        onClick = { captureMeter(CaptureType.MANUAL) },
-                        enabled = canTakePhoto,
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        MeterGlyph(MeterIcon.CAMERA, LocalContentColor.current)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (busy) "촬영 및 분석 중" else "지금 사진 촬영하기", style = typography.titleSmall)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = {
+                                useFrontCamera = !useFrontCamera
+                                getPreferences(MODE_PRIVATE).edit().putBoolean("use_front_camera", useFrontCamera).apply()
+                            },
+                            enabled = !busy,
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFAED1FF))
+                        ) {
+                            MeterGlyph(MeterIcon.SWITCH, LocalContentColor.current)
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (useFrontCamera) "전면" else "후면")
+                        }
+                        val canTakePhoto = meterProfiles.selected != null && cameraReady && !busy
+                        Button(
+                            onClick = { captureMeter(CaptureType.MANUAL) },
+                            enabled = canTakePhoto,
+                            modifier = Modifier.height(40.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            MeterGlyph(MeterIcon.CAMERA, LocalContentColor.current)
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (busy) "분석 중" else "수동 촬영", style = typography.labelLarge)
+                        }
                     }
                 }
             }
@@ -799,7 +842,7 @@ class MainActivity : ComponentActivity() {
                 unbindDashboardCamera()
 
                 // Preview + ImageCapture + ImageAnalysis
-                provider.bindToLifecycle(
+                val camera = provider.bindToLifecycle(
                     this,
                     selector,
                     UseCaseGroup.Builder()
@@ -810,6 +853,8 @@ class MainActivity : ComponentActivity() {
                         .build()
                 )
 
+                dashboardCameraControl = camera.cameraControl
+                dashboardCameraInfo = camera.cameraInfo
                 dashboardUseCases = arrayOf(preview, capture, analysis)
                 imageCapture = capture
                 dashboardPreview = previewView
@@ -1059,6 +1104,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun unbindDashboardCamera() {
+        dashboardCameraControl = null
+        dashboardCameraInfo = null
         dashboardPreview = null
         if (dashboardUseCases.isNotEmpty()) {
             cameraProvider?.unbind(*dashboardUseCases)
