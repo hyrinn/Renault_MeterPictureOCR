@@ -1,0 +1,4 @@
+image,elapsed_ms,warmup
+img1.jpg,25000,true
+img2.jpg,3000,false
+img3.jpg,5000,false

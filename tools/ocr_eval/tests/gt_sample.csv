@@ -1,0 +1,4 @@
+image,gt,conditions
+img1.jpg,0012345,정상
+img2.jpg,01234.5,소수점;빛번짐
+img3.jpg,0009876,어두움

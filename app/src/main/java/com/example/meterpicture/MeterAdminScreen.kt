@@ -218,7 +218,6 @@ private fun MeterProfilesForm(
                         AdminTextField(location, "설치 위치 (선택)")
                     }
                     MeterOptionField("에너지 종류", energy, defaultEnergies + profiles.entries.map { it.energy }) { selectedEnergy ->
-                        if (canonicalMeterUnit(unit) == meterBaseUnit(energy)) unit = meterBaseUnit(selectedEnergy)
                         energy = selectedEnergy
                     }
                     MeterOptionField("단위", unit, defaultUnits + profiles.entries.map { it.unit }) { unit = it }

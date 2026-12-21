@@ -7,34 +7,18 @@
 개선 전후 비교 엑셀 리포트를 만듭니다.
 
 사용 예:
-  python meter_ocr_eval.py --gt gt.csv --pred 기존=pred_before.csv --pred 개선=pred_after.csv --out report.xlsx
-
-정답 CSV 컬럼 (gt.csv)
-  image       (필수) 이미지 파일명
-  gt          (필수) 정답 검침값. 예: 01234, 1234.5
-  conditions  (선택) 촬영 조건 태그. 여러 개면 ; 로 구분. 예: 반사;저조도
-  prev        (선택) 이전 검침값. 판독값이 이보다 작으면 '역행'으로 집계
-  x1,y1,x2,y2 (선택) 숫자 영역 정답 박스. 있으면 검출 IoU 평가
-
-판독 CSV 컬럼 (pred.csv)
-  image       (필수) 이미지 파일명
-  pred        (필수) OCR 판독값. 판독 실패는 빈 칸
-  confidence  (선택) 0~1 신뢰도. 있으면 자동처리율/오류율 표 생성
-  x1,y1,x2,y2 (선택) 검출한 숫자 영역 박스
+  python meter_ocr_eval.py --gt gt.csv --pred 기존=pred_before.csv --pred 개선=pred_after.csv --out report.xlsx --detail pred_after_detail.csv --source source.csv
 """
 import argparse
 import re
 import sys
-
 import pandas as pd
 from openpyxl.utils import get_column_letter
 
 BOX = ["x1", "y1", "x2", "y2"]
 
 
-# ---------------------------------------------------------------- 기본 함수
 def normalize(v, keep_decimal: bool, strip_zeros: bool) -> str:
-    """판독값에서 숫자(와 선택적으로 소수점)만 남김."""
     if v is None or (isinstance(v, float) and pd.isna(v)):
         return ""
     s = str(v).strip()
@@ -63,14 +47,6 @@ def to_num(s: str):
         return None
 
 
-def iou(a, b):
-    ix = max(0, min(a[2], b[2]) - max(a[0], b[0]))
-    iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
-    inter = ix * iy
-    ua = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
-    return inter / ua if ua > 0 else 0.0
-
-
 def read_csv(path):
     for enc in ("utf-8-sig", "cp949"):
         try:
@@ -80,7 +56,6 @@ def read_csv(path):
     sys.exit(f"CSV 인코딩을 읽을 수 없습니다: {path}")
 
 
-# ---------------------------------------------------------------- 이미지별 채점
 def score_rows(gt: pd.DataFrame, pred: pd.DataFrame, args) -> pd.DataFrame:
     df = gt.merge(pred, on="image", how="left", suffixes=("", "_pred"))
     rows = []
@@ -88,20 +63,13 @@ def score_rows(gt: pd.DataFrame, pred: pd.DataFrame, args) -> pd.DataFrame:
         g = normalize(r["gt"], args.keep_decimal, args.ignore_leading_zeros)
         p = normalize(r.get("pred"), args.keep_decimal, args.ignore_leading_zeros)
         dist = levenshtein(g, p)
-        # 자릿수 정확도: 같은 길이면 위치별 비교(오른쪽 정렬), 다르면 편집거리 기반
         if len(g) == len(p) and g:
             digit_ok = sum(a == b for a, b in zip(g, p))
         else:
             digit_ok = max(0, len(g) - dist)
         gn, pn = to_num(g), to_num(p)
         abs_err = abs(gn - pn) if gn is not None and pn is not None else None
-        # 처음 틀린 자리가 오른쪽에서 몇 번째인지 (1=끝자리)
-        wrong_pos = None
-        if p and len(g) == len(p) and g != p:
-            for k in range(len(g)):
-                if g[k] != p[k]:
-                    wrong_pos = len(g) - k
-                    break
+
         row = {
             "image": r["image"],
             "conditions": r.get("conditions", "") if isinstance(r.get("conditions", ""), str) else "",
@@ -115,45 +83,36 @@ def score_rows(gt: pd.DataFrame, pred: pd.DataFrame, args) -> pd.DataFrame:
             "edit_dist": dist,
             "abs_err": abs_err,
             "large_err": abs_err is not None and abs_err > args.large_err,
-            "first_wrong_pos_from_right": wrong_pos,
         }
         if "confidence" in df.columns:
             row["confidence"] = pd.to_numeric(r.get("confidence"), errors="coerce")
         if "prev" in df.columns:
             pv = to_num(normalize(r.get("prev"), args.keep_decimal, False))
             row["backward"] = pv is not None and pn is not None and pn < pv
-        if all(c in df.columns for c in BOX) and all(c + "_pred" in df.columns for c in BOX):
-            try:
-                gb = [float(r[c]) for c in BOX]
-                pb = [float(r[c + "_pred"]) for c in BOX]
-                row["iou"] = iou(gb, pb)
-            except (TypeError, ValueError):
-                row["iou"] = 0.0
         rows.append(row)
     return pd.DataFrame(rows)
 
 
-# ---------------------------------------------------------------- 지표 요약
 def summarize(s: pd.DataFrame, args) -> dict:
     n = len(s)
     if n == 0:
         return {"이미지 수": 0}
+    auto_confirmed = (~s["no_read"]).sum()
+    wrong_auto = s["wrong_auto"].sum()
+    exact_match = s["exact"].sum()
+    review_needed = s["no_read"].sum()
+
     out = {
         "이미지 수": n,
-        "판독 정확도(완전일치) %": 100 * s["exact"].mean(),
-        "자릿수 정확도 %": 100 * s["digits_ok"].sum() / max(1, s["digits_total"].sum()),
-        "CER %": 100 * s["edit_dist"].sum() / max(1, s["digits_total"].sum()),
-        "판독 실패(빈값) %": 100 * s["no_read"].mean(),
-        "오판독 자동 확정 건수": s["wrong_auto"].sum(),
-        "오판독 자동 확정(전체 대비) %": 100 * s["wrong_auto"].mean(),
-        "평균 절대오차": s["abs_err"].mean(),
-        f"큰 오차(>{args.large_err}) %": 100 * s["large_err"].mean(),
+        "자동 확정 건수": auto_confirmed,
+        "자동 확정 중 오답 건수 (가장 중요)": wrong_auto,
+        "7자리 완전일치율 %": round(100 * exact_match / n, 2),
+        "검토 필요 비율(미판독율) %": round(100 * review_needed / n, 2),
+        "자릿수 정확도 %": round(100 * s["digits_ok"].sum() / max(1, s["digits_total"].sum()), 2),
+        "CER %": round(100 * s["edit_dist"].sum() / max(1, s["digits_total"].sum()), 2),
+        "평균 절대오차": round(s["abs_err"].mean(), 2) if not s["abs_err"].isna().all() else 0.0,
+        f"큰 오차(>{args.large_err}) %": round(100 * s["large_err"].mean(), 2),
     }
-    if "backward" in s:
-        out["이전값보다 작은 판독(역행) %"] = 100 * s["backward"].mean()
-    if "iou" in s:
-        out["검출 성공(IoU≥0.5) %"] = 100 * (s["iou"] >= 0.5).mean()
-        out["평균 IoU"] = s["iou"].mean()
     return out
 
 
@@ -162,44 +121,75 @@ def by_condition(s: pd.DataFrame) -> pd.DataFrame:
     t["cond"] = t["cond"].str.strip()
     g = t.groupby("cond").agg(
         이미지수=("exact", "size"),
-        판독정확도=("exact", "mean"),
-        판독실패율=("no_read", "mean"),
+        자동확정수=("no_read", lambda x: (~x).sum()),
+        오답수=("wrong_auto", "sum"),
+        완전일치율=("exact", "mean"),
+        검토필요율=("no_read", "mean"),
         오판독자동확정률=("wrong_auto", "mean"),
         digits_ok=("digits_ok", "sum"),
         digits_total=("digits_total", "sum"),
     )
-    for column in ("판독정확도", "판독실패율", "오판독자동확정률"):
+    for column in ("완전일치율", "검토필요율", "오판독자동확정률"):
         g[column] *= 100
     g["자릿수정확도"] = 100 * g["digits_ok"] / g["digits_total"].clip(lower=1)
     g.index.name = "조건"
-    return g[["이미지수", "판독정확도", "자릿수정확도", "판독실패율", "오판독자동확정률"]].round(2)
+    return g[["이미지수", "자동확정수", "오답수", "완전일치율", "자릿수정확도", "검토필요율", "오판독자동확정률"]].round(2)
 
 
-def by_confidence(s: pd.DataFrame) -> pd.DataFrame:
-    if "confidence" not in s or s["confidence"].isna().all():
+def by_source(s: pd.DataFrame, source_df: pd.DataFrame) -> pd.DataFrame:
+    merged = s.merge(source_df, on="image", how="inner")
+    if merged.empty:
         return pd.DataFrame()
-    rows = []
-    for th in [0.0, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99]:
-        auto = s[s["confidence"] >= th]
-        rows.append({
-            "신뢰도 기준": th,
-            "자동처리율 %": round(100 * len(auto) / len(s), 2),
-            "자동처리 중 오류율 %": round(100 * (1 - auto["exact"].mean()), 2) if len(auto) else None,
-            "사람 확인 필요 건수": len(s) - len(auto),
-        })
-    return pd.DataFrame(rows)
+    g = merged.groupby("source").agg(
+        이미지수=("exact", "size"),
+        자동확정수=("no_read", lambda x: (~x).sum()),
+        오답수=("wrong_auto", "sum"),
+        완전일치율=("exact", "mean"),
+        검토필요율=("no_read", "mean"),
+    )
+    g["완전일치율"] *= 100
+    g["검토필요율"] *= 100
+    g.index.name = "소스"
+    return g.round(2)
 
 
-# ---------------------------------------------------------------- 메인
+def process_detail(detail_path: str) -> dict:
+    df = pd.read_csv(detail_path)
+    if "elapsed_ms" not in df.columns:
+        return {}
+    # Exclude warmup=true (case-insensitive or boolean)
+    if "warmup" in df.columns:
+        warmup_mask = df["warmup"].astype(str).str.lower() == "true"
+        valid_df = df[~warmup_mask]
+    else:
+        valid_df = df
+
+    if valid_df.empty:
+        valid_df = df  # fallback
+
+    times = pd.to_numeric(valid_df["elapsed_ms"], errors="coerce").dropna()
+    if times.empty:
+        return {}
+
+    return {
+        "처리시간_중앙값_ms": round(times.median(), 2),
+        "처리시간_95퍼센트_ms": round(times.quantile(0.95), 2),
+        "처리시간_최댓값_ms": round(times.max(), 2),
+        "20초초과_건수": int((times > 20000).sum()),
+    }
+
+
 def main():
     ap = argparse.ArgumentParser(description="계량기 OCR 판독 성능 평가")
     ap.add_argument("--gt", required=True, help="정답 CSV")
     ap.add_argument("--pred", required=True, action="append",
-                    help="판독 결과 CSV. '이름=경로' 형식, 여러 번 지정 가능 (예: 기존=a.csv)")
+                    help="판독 결과 CSV. '이름=경로' 형식, 여러 번 지정 가능")
     ap.add_argument("--out", default="meter_ocr_report.xlsx", help="엑셀 리포트 경로")
+    ap.add_argument("--detail", help="상세 처리 시간 CSV (image, elapsed_ms, warmup)")
+    ap.add_argument("--source", help="소스 분류 CSV (image, source)")
     ap.add_argument("--keep-decimal", action="store_true", help="소수점까지 비교")
-    ap.add_argument("--ignore-leading-zeros", action="store_true", help="앞자리 0 무시 (00123 = 123)")
-    ap.add_argument("--large-err", type=float, default=10, help="'큰 오차'로 볼 절대오차 기준 (기본 10)")
+    ap.add_argument("--ignore-leading-zeros", action="store_true", help="앞자리 0 무시")
+    ap.add_argument("--large-err", type=float, default=10, help="큰 오차 기준")
     args = ap.parse_args()
 
     gt = read_csv(args.gt)
@@ -213,9 +203,6 @@ def main():
         pred = read_csv(path)
         if "image" not in pred.columns or "pred" not in pred.columns:
             sys.exit(f"판독 CSV({path})에 'image', 'pred' 컬럼이 필요합니다.")
-        missing = set(gt["image"]) - set(pred["image"])
-        if missing:
-            print(f"[경고] {name}: 판독 결과가 없는 이미지 {len(missing)}건은 판독 실패로 처리합니다.")
         runs[name] = score_rows(gt, pred, args)
 
     summary = pd.DataFrame({n: summarize(s, args) for n, s in runs.items()})
@@ -225,39 +212,49 @@ def main():
     summary = summary.round(2)
 
     cond = pd.concat({n: by_condition(s) for n, s in runs.items()}, axis=1)
-    if len(names) >= 2:
-        cond[("변화", "판독정확도")] = cond[(names[-1], "판독정확도")] - cond[(names[0], "판독정확도")]
 
-    pos_rows = []
-    for n, s in runs.items():
-        vc = s["first_wrong_pos_from_right"].dropna().astype(int).value_counts().sort_index()
-        for pos, cnt in vc.items():
-            pos_rows.append({"실행": n, "처음 틀린 자리(오른쪽부터)": pos, "건수": cnt})
-    pos_df = pd.DataFrame(pos_rows)
+    source_stats = pd.DataFrame()
+    if args.source:
+        source_df = read_csv(args.source)
+        if "image" in source_df.columns and "source" in source_df.columns:
+            source_stats = pd.concat({n: by_source(s, source_df) for n, s in runs.items()}, axis=1)
 
-    pd.set_option("display.width", 200)
-    pd.set_option("display.max_columns", 30)
+    detail_stats = {}
+    if args.detail:
+        detail_stats = process_detail(args.detail)
+
     print("\n=== 요약 ===")
     print(summary.to_string())
-    print("\n=== 조건별 판독 정확도 (%) ===")
-    print(cond.to_string())
-    for n, s in runs.items():
-        conf = by_confidence(s)
-        if not conf.empty:
-            print(f"\n=== 신뢰도별 자동처리 ({n}) ===")
-            print(conf.to_string(index=False))
+    if detail_stats:
+        print("\n=== 처리 시간 통계 (warmup 제외) ===")
+        for k, v in detail_stats.items():
+            print(f"  {k}: {v}")
+
+    # Side-by-side comparison table if multiple preds
+    comparison_df = pd.DataFrame()
+    if len(names) >= 2:
+        comp_rows = []
+        for img in gt["image"]:
+            row = {"image": img, "gt": normalize(gt[gt["image"] == img]["gt"].values[0], args.keep_decimal, args.ignore_leading_zeros)}
+            for n in names:
+                sub = runs[n]
+                val = sub[sub["image"] == img]["pred"].values
+                row[n] = val[0] if len(val) > 0 else ""
+            comp_rows.append(row)
+        comparison_df = pd.DataFrame(comp_rows)
 
     with pd.ExcelWriter(args.out, engine="openpyxl") as xw:
         summary.to_excel(xw, sheet_name="요약")
         cond.to_excel(xw, sheet_name="조건별")
-        if not pos_df.empty:
-            pos_df.to_excel(xw, sheet_name="틀린자리분포", index=False)
+        if not source_stats.empty:
+            source_stats.to_excel(xw, sheet_name="소스별")
+        if not comparison_df.empty:
+            comparison_df.to_excel(xw, sheet_name="모델비교", index=False)
         for n, s in runs.items():
-            conf = by_confidence(s)
-            if not conf.empty:
-                conf.to_excel(xw, sheet_name=f"신뢰도_{n}"[:31], index=False)
-            s[~s["exact"]].to_excel(xw, sheet_name=f"오류목록_{n}"[:31], index=False)
             s.to_excel(xw, sheet_name=f"전체_{n}"[:31], index=False)
+            incorrect_auto = s[s["wrong_auto"]]
+            incorrect_auto.to_excel(xw, sheet_name=f"오류목록_{n}"[:31], index=False)
+
         for ws in xw.book.worksheets:
             for col in ws.columns:
                 width = max(len(str(c.value)) if c.value is not None else 0 for c in col)

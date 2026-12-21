@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>Meter OCR Screen Display & Sequencer</title>
+    <style>
+        body {
+            font-family: sans-serif;
+            background: #222;
+            color: #eee;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #controls {
+            position: absolute;
+            top: 20px;
+            background: rgba(0,0,0,0.7);
+            padding: 15px;
+            border-radius: 8px;
+            display: flex;
+            gap: 15px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        #display-container {
+            width: 800px;
+            height: 300px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #111;
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.8);
+            position: relative;
+            border: 4px solid #444;
+        }
+        #counter {
+            position: absolute;
+            bottom: 10px;
+            right: 15px;
+            font-size: 14px;
+            color: #888;
+            font-family: monospace;
+        }
+        button, input, select {
+            padding: 6px 12px;
+            border-radius: 4px;
+            border: none;
+            background: #444;
+            color: #fff;
+            cursor: pointer;
+        }
+        button:hover { background: #555; }
+        .digit-group { display: flex; gap: 6px; }
+    </style>
+</head>
+<body>
+
+    <div id="controls">
+        <label>Seed: <input type="number" id="seed" value="42" style="width: 70px;"></label>
+        <label>Count: <input type="number" id="count" value="100" style="width: 70px;"></label>
+        <label>Style:
+            <select id="style">
+                <option value="mix">Mix</option>
+                <option value="lcd">LCD</option>
+                <option value="led">LED</option>
+            </select>
+        </label>
+        <label><input type="checkbox" id="ghosting" checked> 잔상</label>
+        <label>밝기: <input type="range" id="brightness" min="50" max="150" value="100"></label>
+        <button onclick="initSequence()">생성·시작</button>
+        <button onclick="downloadCSV()">숫자 목록 저장 (CSV)</button>
+    </div>
+
+    <div id="display-container" style="background: #b0c4b1;">
+        <svg id="meter-svg" width="768" height="240" viewBox="0 0 768 240">
+            <!-- 7-Segment SVG Render Area -->
+        </svg>
+        <div id="counter">000 / 000</div>
+    </div>
+
+    <script>
+        // Simple Mulberry32 PRNG for JS matching seed behavior
+        function mulberry32(a) {
+            return function() {
+                let t = a += 0x6D2B79F5;
+                t = Math.imul(t ^ t >>> 15, t | 1);
+                t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+                return ((t ^ t >>> 14) >>> 0) / 4294967296;
+            }
+        }
+
+        const SEGMENTS_MAP = {
+            0: [[2,0],[18,0],[16,3],[4,3]],
+            1: [[0,2],[3,5],[3,20],[0,22]],
+            2: [[18,2],[20,3],[20,22],[17,20],[17,5]],
+            3: [[2,21],[18,21],[16,24],[4,24]],
+            4: [[0,26],[3,28],[3,43],[0,46]],
+            5: [[17,28],[20,26],[20,46],[17,43]],
+            6: [[2,45],[18,45],[16,48],[4,48]]
+        };
+
+        const DIGIT_SEGS = {
+            '0': [0,1,2,4,5,6], '1': [2,5], '2': [0,2,3,4,6], '3': [0,2,3,5,6],
+            '4': [1,2,3,5], '5': [0,1,3,5,6], '6': [0,1,3,4,5,6],
+            '7': [0,2,5], '8': [0,1,2,3,4,5,6], '9': [0,1,2,3,5,6]
+        };
+
+        let sequence = [];
+        let currentIndex = 0;
+
+        function generateSequence() {
+            const seed = parseInt(document.getElementById('seed').value);
+            const count = parseInt(document.getElementById('count').value);
+            const styleChoice = document.getElementById('style').value;
+            const ghosting = document.getElementById('ghosting').checked;
+
+            let rng = mulberry32(seed);
+            sequence = [];
+
+            for (let i = 0; i < count; i++) {
+                let style = styleChoice === 'mix' ? (rng() < 0.5 ? 'lcd' : 'led') : styleChoice;
+
+                // GT generation
+                let hasLeading = rng() < 0.3;
+                let numZeros = hasLeading ? Math.floor(rng() * 4) + 1 : 0;
+                let digits = [];
+                if (numZeros > 0) {
+                    for(let z=0; z<numZeros; z++) digits.push('0');
+                    for(let d=0; d<7-numZeros; d++) digits.push(Math.floor(rng()*10).toString());
+                } else {
+                    for(let d=0; d<7; d++) digits.push(Math.floor(rng()*10).toString());
+                }
+
+                let hasDec = rng() < 0.2;
+                let decPos = hasDec ? [3,4,5][Math.floor(rng()*3)] : -1;
+
+                let gtStr = "";
+                digits.forEach((ch, idx) => {
+                    gtStr += ch;
+                    if (idx === decPos) gtStr += '.';
+                });
+
+                sequence.push({ gt: gtStr, style: style, ghosting: ghosting });
+            }
+            currentIndex = 0;
+            renderCurrent();
+        }
+
+        function renderCurrent() {
+            if (sequence.length === 0) return;
+            const item = sequence[currentIndex];
+            const svg = document.getElementById('meter-svg');
+            const container = document.getElementById('display-container');
+            const brightness = document.getElementById('brightness').value / 100;
+
+            if (item.style === 'lcd') {
+                container.style.background = `rgb(${Math.floor(176*brightness)}, ${Math.floor(196*brightness)}, ${Math.floor(177*brightness)})`;
+            } else {
+                container.style.background = `rgb(${Math.floor(20*brightness)}, ${Math.floor(20*brightness)}, ${Math.floor(20*brightness)})`;
+            }
+
+            let activeCol = item.style === 'lcd' ? '#22382b' : '#ff3333';
+            let inactiveCol = item.ghosting ? (item.style === 'lcd' ? '#9ab09c' : '#331111') : 'none';
+
+            let svgContent = '';
+            let digitW = 42;
+            let digitH = 92;
+            let spacing = 12;
+            let totalW = item.gt.length * digitW + (item.gt.length - 1) * spacing;
+            let startX = (768 - totalW) / 2;
+            let startY = (240 - digitH) / 2;
+
+            let curX = startX;
+            for (let i = 0; i < item.gt.length; i++) {
+                let ch = item.gt[i];
+                if (ch === '.') {
+                    svgContent += `<circle cx="${curX - spacing/2}" cy="${startY + digitH - 15}" r="5" fill="${activeCol}"/>`;
+                    continue;
+                }
+
+                let segs = DIGIT_SEGS[ch] || [];
+                let scaleX = digitW / 20.0;
+                let scaleY = digitH / 50.0;
+
+                svgContent += `<g transform="translate(${curX}, ${startY})">`;
+                for (let s = 0; s < 7; s++) {
+                    let pts = SEGMENTS_MAP[s];
+                    let active = segs.includes(s);
+                    let col = active ? activeCol : inactiveCol;
+                    if (col !== 'none') {
+                        let ptsStr = pts.map(p => `${p[0]*scaleX},${p[1]*scaleY}`).join(' ');
+                        svgContent += `<polygon points="${ptsStr}" fill="${col}"/>`;
+                    }
+                }
+                svgContent += `</g>`;
+                curX += digitW + spacing;
+            }
+
+            svg.innerHTML = svgContent;
+            document.getElementById('counter').innerText = `${String(currentIndex + 1).padStart(3, '0')} / ${String(sequence.length).padStart(3, '0')}`;
+        }
+
+        function initSequence() {
+            generateSequence();
+        }
+
+        function downloadCSV() {
+            if (sequence.length === 0) return;
+            let csv = "index,gt,style\n";
+            sequence.forEach((item, idx) => {
+                csv += `${idx+1},${item.gt},${item.style}\n`;
+            });
+            let blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            let url = URL.createObjectURL(blob);
+            let a = document.createElement('a');
+            a.href = url;
+            a.download = 'meter_sequence.csv';
+            a.click();
+        }
+
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space' || e.code === 'ArrowRight') {
+                currentIndex = (currentIndex + 1) % sequence.length;
+                renderCurrent();
+                e.preventDefault();
+            } else if (e.code === 'ArrowLeft') {
+                currentIndex = (currentIndex - 1 + sequence.length) % sequence.length;
+                renderCurrent();
+                e.preventDefault();
+            }
+        });
+
+        window.onload = generateSequence;
+    </script>
+</body>
+</html>

@@ -28,6 +28,7 @@ import androidx.camera.view.transform.CoordinateTransform
 import androidx.camera.view.transform.ImageProxyTransformFactory
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -42,6 +43,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -366,19 +369,27 @@ class MainActivity : ComponentActivity() {
         Column(
             Modifier.fillMaxSize().background(colors.background).systemBarsPadding().imePadding()
                 .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                MeterIconBubble(MeterIcon.SCAN, strong = true)
+                Surface(
+                    shape = CircleShape,
+                    color = colors.primaryContainer,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Image(
+                            painter = painterResource(id = R.drawable.meter_app_icon),
+                            contentDescription = "App Icon",
+                            modifier = Modifier.size(32.dp),
+                            contentScale = ContentScale.Fit
+                        )
+                    }
+                }
                 Column(Modifier.weight(1f)) {
                     Text("MeterOCR", style = typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text("오늘의 미터를 확인하세요", style = typography.bodySmall, color = colors.onSurfaceVariant)
                 }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                InfoCard("날짜", now.format(dateFormat), Modifier.weight(1f))
-                InfoCard("현재 시각", now.format(timeFormat), Modifier.weight(1f))
             }
 
             MeterCard(Modifier.fillMaxWidth()) {
@@ -425,7 +436,7 @@ class MainActivity : ComponentActivity() {
 
             Card(Modifier.fillMaxWidth(), shape = meterCardShape,
                 colors = CardDefaults.cardColors(containerColor = meterNavy, contentColor = Color.White)) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -478,19 +489,18 @@ class MainActivity : ComponentActivity() {
                     Button(
                         onClick = { captureMeter(CaptureType.MANUAL) },
                         enabled = canTakePhoto,
-                        modifier = Modifier.fillMaxWidth().height(56.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         MeterGlyph(MeterIcon.CAMERA, LocalContentColor.current)
                         Spacer(Modifier.width(8.dp))
                         Text(if (busy) "촬영 및 분석 중" else "지금 사진 촬영하기", style = typography.titleSmall)
                     }
-                    Text("수동 촬영은 공식 검침 자료에서 제외됩니다.", style = typography.bodySmall, color = Color(0xFFC3D1E5))
                 }
             }
 
             MeterCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -505,9 +515,14 @@ class MainActivity : ComponentActivity() {
                         ?.let { "실시간 인식값 ($it)" } ?: "실시간 인식값"
                 )
                     if (rawText.isNotBlank() && streaming) {
-                        Text("OCR 원문 · $rawText", style = typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 3)
+                        Text("OCR 원문 · $rawText", style = typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 2)
                     }
                 }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                InfoCard("날짜", now.format(dateFormat), Modifier.weight(1f))
+                InfoCard("현재 시각", now.format(timeFormat), Modifier.weight(1f))
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

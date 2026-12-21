@@ -8,6 +8,8 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
@@ -42,23 +44,56 @@ class MeterOcrEvaluationTest {
         val staging = File(outputRoot, "pending-${java.util.UUID.randomUUID()}")
         check(staging.mkdir()) { "임시 결과 폴더를 만들 수 없습니다." }
 
+        try {
+            val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+            val versionName = packageInfo.versionName ?: "unknown"
+            val deviceText = buildString {
+                appendLine("Model: ${android.os.Build.MODEL}")
+                appendLine("Android Version: ${android.os.Build.VERSION.RELEASE}")
+                appendLine("Supported ABIs: ${android.os.Build.SUPPORTED_ABIS.joinToString(", ")}")
+                appendLine("Timestamp: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date())}")
+                appendLine("App Version: $versionName")
+                appendLine("ML Kit Text Recognition: 16.0.1")
+            }
+            File(staging, "device.txt").writeText(deviceText, Charsets.UTF_8)
+        } catch (_: Exception) {}
+
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         try {
             File(staging, "pred_before.csv").bufferedWriter(Charsets.UTF_8).use { before ->
                 File(staging, "pred_after.csv").bufferedWriter(Charsets.UTF_8).use { after ->
-                    before.write("image,pred\n")
-                    after.write("image,pred\n")
-                    photos.forEach { photo ->
-                        val full = InputImage.fromFilePath(context, Uri.fromFile(photo))
-                        val swapsAxes = full.rotationDegrees == 90 || full.rotationDegrees == 270
-                        val width = if (swapsAxes) full.height else full.width
-                        val height = if (swapsAxes) full.width else full.height
-                        val wholePhoto = Tasks.await(recognizer.process(full), 30, TimeUnit.SECONDS)
-                        before.write(csvRow(photo.name, extractNumber(wholePhoto.textInMeterRegion(width, height))))
+                    File(staging, "pred_after_detail.csv").bufferedWriter(Charsets.UTF_8).use { detail ->
+                        before.write("image,pred\n")
+                        after.write("image,pred\n")
+                        detail.write("image,pred,candidate,review_reason,elapsed_ms,warmup,raw_text\n")
 
-                        val reading = runBlocking { readMeterPhoto(photo, recognizer) }
-                        val confirmed = reading.value.takeIf { reading.reviewReason == null }.orEmpty()
-                        after.write(csvRow(photo.name, confirmed))
+                        photos.forEachIndexed { index, photo ->
+                            val full = InputImage.fromFilePath(context, Uri.fromFile(photo))
+                            val swapsAxes = full.rotationDegrees == 90 || full.rotationDegrees == 270
+                            val width = if (swapsAxes) full.height else full.width
+                            val height = if (swapsAxes) full.width else full.height
+                            val wholePhoto = Tasks.await(recognizer.process(full), 30, TimeUnit.SECONDS)
+                            before.write(csvRow(photo.name, extractNumber(wholePhoto.textInMeterRegion(width, height))))
+
+                            val startTime = System.currentTimeMillis()
+                            val reading = runBlocking { readMeterPhoto(photo, recognizer) }
+                            val elapsed = System.currentTimeMillis() - startTime
+                            val warmup = (index == 0)
+
+                            val confirmed = reading.value.takeIf { reading.reviewReason == null }.orEmpty()
+                            after.write(csvRow(photo.name, confirmed))
+
+                            val candidate = extractCandidate(reading.rawText)
+                            detail.write(csvRowDetail(
+                                photo.name,
+                                confirmed,
+                                candidate,
+                                reading.reviewReason.orEmpty(),
+                                elapsed,
+                                warmup,
+                                reading.rawText
+                            ))
+                        }
                     }
                 }
             }
@@ -70,13 +105,6 @@ class MeterOcrEvaluationTest {
                 if (staging.exists()) staging.deleteRecursively()
             }
         }
-    }
-
-
-
-    private fun csvRow(image: String, prediction: String): String {
-        fun escape(value: String) = "\"${value.replace("\"", "\"\"")}\""
-        return "${escape(image)},${escape(prediction.takeUnless { it == "--" }.orEmpty())}\n"
     }
 
     private companion object {
