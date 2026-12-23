@@ -67,5 +67,8 @@ dependencies {
     // Google ML Kit OCR
     implementation("com.google.mlkit:text-recognition:16.0.1")
 
+    // 7세그먼트 전용 모델(PARSeq-tiny) 실행
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.27.0")
+
 
 }

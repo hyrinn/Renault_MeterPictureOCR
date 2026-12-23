@@ -59,6 +59,7 @@ class MeterOcrEvaluationTest {
         } catch (_: Exception) {}
 
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val segmentModel = loadSegmentMeterModel(context)
         try {
             File(staging, "pred_before.csv").bufferedWriter(Charsets.UTF_8).use { before ->
                 File(staging, "pred_after.csv").bufferedWriter(Charsets.UTF_8).use { after ->
@@ -97,12 +98,39 @@ class MeterOcrEvaluationTest {
                     }
                 }
             }
+            writeSegmentPredictions(photos, segmentModel, staging)
             check(staging.renameTo(output)) { "완성된 평가 CSV 폴더를 저장할 수 없습니다." }
         } finally {
             try {
                 recognizer.close()
+                segmentModel.close()
             } finally {
                 if (staging.exists()) staging.deleteRecursively()
+            }
+        }
+    }
+
+    private fun writeSegmentPredictions(photos: List<File>, model: SegmentMeterModel, staging: File) {
+        File(staging, "pred_segment.csv").bufferedWriter(Charsets.UTF_8).use { predictions ->
+            File(staging, "pred_segment_detail.csv").bufferedWriter(Charsets.UTF_8).use { detail ->
+                predictions.write("image,pred\n")
+                detail.write("image,pred,candidate,review_reason,elapsed_ms,warmup,raw_text\n")
+                photos.forEachIndexed { index, photo ->
+                    val startTime = System.currentTimeMillis()
+                    val reading = runBlocking { readMeterPhotoWithSegmentModel(photo, model) }
+                    val elapsed = System.currentTimeMillis() - startTime
+                    val confirmed = reading.value.takeIf { reading.reviewReason == null }.orEmpty()
+                    predictions.write(csvRow(photo.name, confirmed))
+                    detail.write(csvRowDetail(
+                        photo.name,
+                        confirmed,
+                        extractCandidate(reading.rawText),
+                        reading.reviewReason.orEmpty(),
+                        elapsed,
+                        index == 0,
+                        reading.rawText
+                    ))
+                }
             }
         }
     }

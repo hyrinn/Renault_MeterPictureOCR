@@ -42,6 +42,8 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 adb exec-out run-as $pkg cat "files/ocr_eval/results/$Run/pred_before.csv" > "$out/pred_before.csv"
 adb exec-out run-as $pkg cat "files/ocr_eval/results/$Run/pred_after.csv" > "$out/pred_after.csv"
 try { adb exec-out run-as $pkg cat "files/ocr_eval/results/$Run/pred_after_detail.csv" > "$out/pred_after_detail.csv" } catch {}
+adb exec-out run-as $pkg cat "files/ocr_eval/results/$Run/pred_segment.csv" > "$out/pred_segment.csv"
+try { adb exec-out run-as $pkg cat "files/ocr_eval/results/$Run/pred_segment_detail.csv" > "$out/pred_segment_detail.csv" } catch {}
 try { adb exec-out run-as $pkg cat "files/ocr_eval/results/$Run/device.txt" > "$out/device.txt" } catch {}
 
 Write-Host "=== 5. 성능 평가 리포트 생성 ==="
@@ -49,6 +51,7 @@ python3 tools/ocr_eval/meter_ocr_eval.py `
   --gt $Gt `
   --pred "전체_인식_후_필터=$out/pred_before.csv" `
   --pred "현재_앱=$out/pred_after.csv" `
+  --pred "세그먼트_모델=$out/pred_segment.csv" `
   --detail "$out/pred_after_detail.csv" `
   --out "$out/report.xlsx"
 

@@ -53,6 +53,8 @@ mkdir -p "$OUT"
 "$ADB" exec-out run-as "$PKG" cat "files/ocr_eval/results/$RUN/pred_before.csv" > "$OUT/pred_before.csv"
 "$ADB" exec-out run-as "$PKG" cat "files/ocr_eval/results/$RUN/pred_after.csv" > "$OUT/pred_after.csv"
 "$ADB" exec-out run-as "$PKG" cat "files/ocr_eval/results/$RUN/pred_after_detail.csv" > "$OUT/pred_after_detail.csv" 2>/dev/null || true
+"$ADB" exec-out run-as "$PKG" cat "files/ocr_eval/results/$RUN/pred_segment.csv" > "$OUT/pred_segment.csv"
+"$ADB" exec-out run-as "$PKG" cat "files/ocr_eval/results/$RUN/pred_segment_detail.csv" > "$OUT/pred_segment_detail.csv" 2>/dev/null || true
 "$ADB" exec-out run-as "$PKG" cat "files/ocr_eval/results/$RUN/device.txt" > "$OUT/device.txt" 2>/dev/null || true
 
 echo "=== 5. 성능 평가 리포트 생성 ==="
@@ -60,6 +62,7 @@ python3 tools/ocr_eval/meter_ocr_eval.py \
   --gt "$GT" \
   --pred "전체_인식_후_필터=$OUT/pred_before.csv" \
   --pred "현재_앱=$OUT/pred_after.csv" \
+  --pred "세그먼트_모델=$OUT/pred_segment.csv" \
   --detail "$OUT/pred_after_detail.csv" \
   --out "$OUT/report.xlsx"
 
