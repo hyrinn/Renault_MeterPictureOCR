@@ -22,6 +22,9 @@ def normalize(v, keep_decimal: bool, strip_zeros: bool) -> str:
     if v is None or (isinstance(v, float) and pd.isna(v)):
         return ""
     s = str(v).strip()
+    # MeterPhotoOcr accepts either decimal separator; never erase it during exact-match scoring.
+    if keep_decimal:
+        s = s.replace(",", ".")
     s = re.sub(r"[^0-9.]" if keep_decimal else r"[^0-9]", "", s)
     if strip_zeros:
         s = s.lstrip("0") or ("0" if s else "")
@@ -187,7 +190,12 @@ def main():
     ap.add_argument("--out", default="meter_ocr_report.xlsx", help="엑셀 리포트 경로")
     ap.add_argument("--detail", help="상세 처리 시간 CSV (image, elapsed_ms, warmup)")
     ap.add_argument("--source", help="소스 분류 CSV (image, source)")
-    ap.add_argument("--keep-decimal", action="store_true", help="소수점까지 비교")
+    decimal = ap.add_mutually_exclusive_group()
+    decimal.add_argument("--keep-decimal", dest="keep_decimal", action="store_true",
+                         help="소수점까지 비교 (기본값)")
+    decimal.add_argument("--ignore-decimal", dest="keep_decimal", action="store_false",
+                         help="숫자만 비교하는 진단용 옵션 (검침 정확도 평가에는 사용하지 않음)")
+    ap.set_defaults(keep_decimal=True)
     ap.add_argument("--ignore-leading-zeros", action="store_true", help="앞자리 0 무시")
     ap.add_argument("--large-err", type=float, default=10, help="큰 오차 기준")
     args = ap.parse_args()

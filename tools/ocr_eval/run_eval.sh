@@ -63,6 +63,7 @@ python3 tools/ocr_eval/meter_ocr_eval.py \
   --pred "전체_인식_후_필터=$OUT/pred_before.csv" \
   --pred "현재_앱=$OUT/pred_after.csv" \
   --pred "세그먼트_모델=$OUT/pred_segment.csv" \
+  --keep-decimal \
   --detail "$OUT/pred_after_detail.csv" \
   --out "$OUT/report.xlsx"
 

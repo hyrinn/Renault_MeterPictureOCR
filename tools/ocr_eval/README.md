@@ -36,6 +36,20 @@
 
 ---
 
+## 소수점 평가 기준
+
+기본 평가에서는 소수점과 앞자리 0을 보존합니다. 예를 들어 정답 `001234.5`를 `0012345`로 읽거나, 반대로 없는 소수점을 추가하면 오답입니다. 소수점 위치가 다른 경우도 오답이며, 앱에서 허용하는 쉼표 소수점 표기(`001234,5`)는 점으로 통일합니다. 천 단위 구분 기호가 있는 데이터는 이 평가 입력에 사용하지 않습니다. 완전일치율과 CER은 소수점까지 비교합니다.
+
+기존 CSV에 소수점이 남아 있다면 기기 테스트를 다시 실행하지 않고 리포트만 재생성할 수 있습니다:
+
+```bash
+python tools/ocr_eval/meter_ocr_eval.py --gt gt.csv --pred current=pred_after.csv --pred segment=pred_segment.csv --keep-decimal --out report-decimal.xlsx
+```
+
+실제 파일 경로로 바꾸어 실행하세요. `--ignore-decimal`은 숫자만 비교하는 진단용 옵션입니다.
+
+---
+
 ## 🧪 테스트 실행 (Python Pytest)
 평가 스크립트의 로직(앞자리 0 유지, 소수점 비교, 시간 통계 등)은 pytest로 검증할 수 있습니다:
 ```bash
