@@ -35,12 +35,12 @@ internal fun Text.textInMeterRegion(
     height: Int,
     mapToFrame: (RectF) -> Unit = {}
 ): String {
-    val region = readingRegion(width.toFloat(), height.toFloat())
+    val liveRegion = RectF(width * 0.05f, height * 0.20f, width * 0.95f, height * 0.80f)
     return textBlocks.flatMap { it.lines }.mapNotNull { line ->
         line.elements.mapNotNull { element ->
             val box = element.boundingBox?.let(::RectF) ?: return@mapNotNull null
             mapToFrame(box)
-            element.text.takeIf { region.contains(box) }
+            element.text.takeIf { liveRegion.intersects(box.left, box.top, box.right, box.bottom) }
         }.joinToString(" ").takeIf(String::isNotBlank)
     }.joinToString("\n")
 }
