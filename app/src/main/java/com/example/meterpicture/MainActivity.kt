@@ -498,7 +498,7 @@ class MainActivity : ComponentActivity() {
                     cameraError?.let { error ->
                         Text(error, color = colors.error, style = typography.bodySmall)
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                         TextButton(
                             onClick = {
                                 useFrontCamera = !useFrontCamera
@@ -508,21 +508,22 @@ class MainActivity : ComponentActivity() {
                             colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFAED1FF))
                         ) {
                             MeterGlyph(MeterIcon.SWITCH, LocalContentColor.current)
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (useFrontCamera) "전면" else "후면")
-                        }
-                        val canTakePhoto = meterProfiles.selected != null && cameraReady && !busy
-                        Button(
-                            onClick = { captureMeter(CaptureType.MANUAL) },
-                            enabled = canTakePhoto,
-                            modifier = Modifier.height(40.dp),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            MeterGlyph(MeterIcon.CAMERA, LocalContentColor.current)
                             Spacer(Modifier.width(6.dp))
-                            Text(if (busy) "분석 중" else "수동 촬영", style = typography.labelLarge)
+                            Text(if (useFrontCamera) "전면 사용 중 · 전환" else "후면 사용 중 · 전환")
                         }
                     }
+                    val canTakePhoto = meterProfiles.selected != null && cameraReady && !busy
+                    Button(
+                        onClick = { captureMeter(CaptureType.MANUAL) },
+                        enabled = canTakePhoto,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        MeterGlyph(MeterIcon.CAMERA, LocalContentColor.current)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (busy) "촬영 및 분석 중" else "지금 사진 촬영하기", style = typography.titleSmall)
+                    }
+                    Text("수동 촬영은 공식 검침 자료에서 제외됩니다.", style = typography.bodySmall, color = Color(0xFFC3D1E5))
                 }
             }
 
@@ -755,11 +756,10 @@ class MainActivity : ComponentActivity() {
                 // 실시간 OCR 분석
                 val analysis = ImageAnalysis.Builder()
                     .setTargetRotation(rotation)
-
                     .setBackpressureStrategy(
                         ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
                     )
-
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .build()
 
                 val transformFactory = ImageProxyTransformFactory().apply { setUsingRotationDegrees(true) }
