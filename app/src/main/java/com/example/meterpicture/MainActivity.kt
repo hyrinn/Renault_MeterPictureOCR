@@ -933,18 +933,20 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val model = segmentModel
+                val modelLabel = if (model != null) "분석 모델: 7세그먼트 전용 AI (PARSeq-tiny)" else "분석 모델: Google ML Kit"
                 val reading = if (model != null) {
                     readMeterPhotoWithSegmentModel(photo, model)
                 } else {
                     readMeterPhoto(photo, photoRecognizer)
                 }
                 val reviewReason = reading.reviewReason
+                val fullNote = listOfNotNull(reviewReason?.takeIf { it.isNotBlank() }, modelLabel).joinToString(" | ")
                 if (reviewReason != null) failCount++
                 savePhotoRecord(record.copy(
                     value = meter.convertReading(reading.value),
                     rawText = reading.rawText,
                     status = if (reviewReason == null) ReviewStatus.OK else ReviewStatus.NEEDS_REVIEW,
-                    note = reviewReason.orEmpty()
+                    note = fullNote
                 ))
                 isCapturing = false
             } catch (e: kotlinx.coroutines.CancellationException) {

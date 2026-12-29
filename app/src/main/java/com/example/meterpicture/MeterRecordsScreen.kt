@@ -72,7 +72,12 @@ internal fun MeterRecordsScreen(records: List<MeterPhotoRecord>, filesDir: File,
                     } else {
                         Text("사진은 삭제됐으며 검침값은 보관 중입니다.")
                     }
-                    if (selected.note.isNotBlank()) Text(selected.note)
+                    if (selected.note.isNotBlank()) {
+                        Text(selected.note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (selected.rawText.isNotBlank()) {
+                        Text("OCR 원문: ${selected.rawText}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         } else {

@@ -373,15 +373,20 @@ internal class ScheduledCaptureService : Service() {
 
     private suspend fun readPhoto(photo: File): MeterPhotoReading {
         val model = runCatching { loadSegmentMeterModel(this) }.getOrNull()
-        if (model != null) {
-            return model.use { readMeterPhotoWithSegmentModel(photo, it) }
+        val modelLabel = if (model != null) "분석 모델: 7세그먼트 전용 AI (PARSeq-tiny)" else "분석 모델: Google ML Kit"
+        val reading = if (model != null) {
+            model.use { readMeterPhotoWithSegmentModel(photo, it) }
+        } else {
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            try {
+                readMeterPhoto(photo, recognizer)
+            } finally {
+                recognizer.close()
+            }
         }
-        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-        try {
-            return readMeterPhoto(photo, recognizer)
-        } finally {
-            recognizer.close()
-        }
+        val reviewReason = reading.reviewReason
+        val fullNote = listOfNotNull(reviewReason?.takeIf { it.isNotBlank() }, modelLabel).joinToString(" | ")
+        return reading.copy(reviewReason = fullNote.takeIf { it.isNotBlank() })
     }
 
     private fun notification(next: ZonedDateTime?): Notification {
