@@ -99,6 +99,10 @@ class MainActivity : ComponentActivity() {
         TextRecognizerOptions.DEFAULT_OPTIONS
     )
 
+    private val segmentModel by lazy {
+        runCatching { loadSegmentMeterModel(this) }.getOrNull()
+    }
+
     private var hasPermission by mutableStateOf(false)
     private var startAutomaticOnOpen: Boolean
         get() = getPreferences(MODE_PRIVATE).getBoolean(ScheduledCaptureService.AUTO_CAPTURE_ENABLED, true)
@@ -928,7 +932,12 @@ class MainActivity : ComponentActivity() {
     private fun recognizePhoto(photo: File, record: MeterPhotoRecord, meter: MeterProfile) {
         lifecycleScope.launch {
             try {
-                val reading = readMeterPhoto(photo, photoRecognizer)
+                val model = segmentModel
+                val reading = if (model != null) {
+                    readMeterPhotoWithSegmentModel(photo, model)
+                } else {
+                    readMeterPhoto(photo, photoRecognizer)
+                }
                 val reviewReason = reading.reviewReason
                 if (reviewReason != null) failCount++
                 savePhotoRecord(record.copy(

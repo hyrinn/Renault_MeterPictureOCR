@@ -372,6 +372,10 @@ internal class ScheduledCaptureService : Service() {
         }
 
     private suspend fun readPhoto(photo: File): MeterPhotoReading {
+        val model = runCatching { loadSegmentMeterModel(this) }.getOrNull()
+        if (model != null) {
+            return model.use { readMeterPhotoWithSegmentModel(photo, it) }
+        }
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         try {
             return readMeterPhoto(photo, recognizer)
