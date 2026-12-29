@@ -46,7 +46,12 @@ private fun MeterPhotoRecord.typeLabel(): String = when (type) {
 }
 
 @Composable
-internal fun MeterRecordsScreen(records: List<MeterPhotoRecord>, filesDir: File, error: String?) {
+internal fun MeterRecordsScreen(
+    records: List<MeterPhotoRecord>,
+    filesDir: File,
+    error: String?,
+    onSaveReading: (MeterPhotoRecord, String, String, (Boolean) -> Unit) -> Unit = { _, _, _, complete -> complete(true) }
+) {
     var filter by rememberSaveable { mutableIntStateOf(0) }
     var opened by rememberSaveable { mutableStateOf<String?>(null) }
     val selected = records.firstOrNull { it.path == opened }
@@ -55,25 +60,54 @@ internal fun MeterRecordsScreen(records: List<MeterPhotoRecord>, filesDir: File,
         ScreenTitle("기록 조회", MeterIcon.RECORD)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (selected != null) {
+            var editValue by rememberSaveable(selected.path) { mutableStateOf(selected.value) }
+            var editNote by rememberSaveable(selected.path) { mutableStateOf(selected.note) }
+            var saving by remember { mutableStateOf(false) }
+            val validReading = Regex("[0-9]+(?:[.,][0-9]+)*").matches(editValue.trim())
+
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TextButton(onClick = { opened = null }) { Text("목록으로") }
-                AdminSection("촬영 상세", MeterIcon.PHOTO) {
+                AdminSection("촬영 상세 및 값 수정", MeterIcon.PHOTO) {
                     Text(selected.name, style = MaterialTheme.typography.titleMedium)
                     Text(selected.typeLabel() + " · " + selected.status.label)
                     Text(selected.recordTime()?.format(DateTimeFormatter.ofPattern("yyyy.MM.dd HH:mm")) ?: selected.savedAt)
                     if (selected.type == SCHEDULED_RETRY_TYPE) {
                         selected.scheduledAt.captureDateTime()?.let { Text("원래 예약 · ${it.format(dateLabel)} ${it.format(timeLabel)}") }
                     }
-                    val unit = canonicalMeterUnit(selected.unit.orEmpty())
-                    val reading = selected.value.takeIf { it.isNotBlank() }
-                    Text(reading?.let { "$it $unit".trim() } ?: "값 없음", style = MaterialTheme.typography.headlineLarge)
                     if (!selected.photoRemoved) {
                         MeterPhoto(File(filesDir, selected.path), Modifier.fillMaxWidth().height(240.dp), "촬영 사진")
                     } else {
                         Text("사진은 삭제됐으며 검침값은 보관 중입니다.")
                     }
-                    if (selected.note.isNotBlank()) {
-                        Text(selected.note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(
+                        value = editValue,
+                        onValueChange = { editValue = it },
+                        label = { Text("검침값 수정") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal)
+                    )
+                    OutlinedTextField(
+                        value = editNote,
+                        onValueChange = { editNote = it },
+                        label = { Text("검토 메모 / 수정 사유") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    Button(
+                        enabled = validReading && !saving,
+                        onClick = {
+                            saving = true
+                            onSaveReading(selected, editValue.trim(), editNote.trim()) { success ->
+                                saving = false
+                                if (success) {
+                                    opened = null
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (saving) "저장 중..." else "수정된 검침값 저장")
                     }
                     if (selected.rawText.isNotBlank()) {
                         Text("OCR 원문: ${selected.rawText}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

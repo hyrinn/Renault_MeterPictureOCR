@@ -262,7 +262,9 @@ class MainActivity : ComponentActivity() {
                         destinations.SaveableStateProvider(tab.name) {
                             when (tab) {
                                 MeterTab.HOME -> MeterDashboard()
-                                MeterTab.RECORDS -> MeterRecordsScreen(records, filesDir, adminError)
+                                MeterTab.RECORDS -> MeterRecordsScreen(records, filesDir, adminError) { record, value, note, complete ->
+                                    savePhotoReview(record, value, ReviewStatus.CORRECTED, note, complete)
+                                }
                                 MeterTab.REPORT -> MeterReportScreen(records, meterProfiles, adminError)
                                 MeterTab.ADMIN ->
                                     MeterAdminScreen(
@@ -763,7 +765,6 @@ class MainActivity : ComponentActivity() {
                     .setBackpressureStrategy(
                         ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
                     )
-                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .build()
 
                 val transformFactory = ImageProxyTransformFactory().apply { setUsingRotationDegrees(true) }
@@ -824,8 +825,8 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
-                            .addOnFailureListener(executor) {
-
+                            .addOnFailureListener(executor) { e ->
+                                android.util.Log.e("MeterOCR", "Live OCR process failure", e)
                                 if (generation == cameraGeneration) {
                                     liveValue = "--"
                                 }
@@ -837,7 +838,7 @@ class MainActivity : ComponentActivity() {
                             }
 
                     } catch (e: Exception) {
-
+                        android.util.Log.e("MeterOCR", "Live OCR exception", e)
                         imageProxy.close()
                         liveValue = "--"
                     }
