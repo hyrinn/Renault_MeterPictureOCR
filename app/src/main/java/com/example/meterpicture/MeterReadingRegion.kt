@@ -73,8 +73,13 @@ internal fun decodeOrientedMeterPhoto(file: File, maxDimension: Int): Bitmap? {
 
 internal fun cropToMeterGuide(photo: File): Bitmap {
     val oriented = decodeOrientedMeterPhoto(photo, maxDimension = 2_560)
-        ?: throw java.io.IOException("촬영 사진을 읽지 못했습니다.")
-    val region = readingRegion(oriented.width.toFloat(), oriented.height.toFloat())
+        ?: throw java.io.IOException("촬영 시각 사진을 읽지 못했습니다.")
+    val region = RectF(
+        oriented.width * 0.05f,
+        oriented.height * 0.15f,
+        oriented.width * 0.95f,
+        oriented.height * 0.85f
+    )
     val left = floor(region.left).toInt().coerceIn(0, oriented.width - 1)
     val top = floor(region.top).toInt().coerceIn(0, oriented.height - 1)
     val right = ceil(region.right).toInt().coerceIn(left + 1, oriented.width)
